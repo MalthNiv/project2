@@ -17,7 +17,10 @@ struct inode_disk
   block_sector_t start; /* First data sector. */
   off_t length;         /* File size in bytes. */
   unsigned magic;       /* Magic number. */
-  uint32_t unused[125]; /* Not used. */
+  block_sector_t direct[12];
+  block_sector_t indirect;
+  block_sector_t doubly_indirect;
+  uint32_t unused[112]; /* Not used. */
 };
 
 /* Returns the number of sectors to allocate for an inode SIZE
@@ -38,6 +41,27 @@ struct inode
   struct inode_disk data; /* Inode content. */
 };
 
+static block_sector_t lookup_helper_index(const struct inode_disk *inode, size_t index){
+  block_sector_t pointers[128];
+  if(index<12){
+    return inode->direct[index];
+  }
+  index-=12;
+  if(index<128){
+    block_read(fs_device,inode->indirect,pointers);
+    return pointers[index];
+  }
+  index-=128;
+  if(index<16384){
+    block_read(fs_device,inode->doubly_indirect,pointers);
+    block_sector_t second_level_read = pointers[index/128];
+    block_read(fs_device,second_level_read,pointers);
+    return pointers[index%128];
+  }
+  return 0;
+}
+
+
 /* Returns the block device sector that contains byte offset POS
    within INODE.
    Returns -1 if INODE does not contain data for a byte at offset
@@ -45,10 +69,11 @@ struct inode
 static block_sector_t byte_to_sector (const struct inode *inode, off_t pos)
 {
   ASSERT (inode != NULL);
-  if (pos < inode->data.length)
-    return inode->data.start + pos / BLOCK_SECTOR_SIZE;
-  else
-    return -1;
+  return lookup_helper_index(&inode->data, pos/BLOCK_SECTOR_SIZE);
+  // if (pos < inode->data.length)
+  //   return inode->data.start + pos / BLOCK_SECTOR_SIZE;
+  // else
+  //   return -1;
 }
 
 /* List of open inodes, so that opening a single inode twice

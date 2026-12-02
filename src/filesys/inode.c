@@ -18,10 +18,10 @@ struct inode_disk {
   off_t length;   /* File size in bytes. */
   unsigned magic; /* Magic number. */
 
-  block_sector_t direct[12];
+  block_sector_t direct[5];
   block_sector_t indirect;
   block_sector_t doubly_indirect;
-  uint32_t unused[112]; /* Not used. */
+  uint32_t unused[119]; /* Not used. */
 };
 
 static void free_blocks(struct inode_disk* inode);
@@ -61,22 +61,22 @@ static block_sector_t get_sector(struct inode_disk* inode, size_t index,
   size_t levels[2];
   int level;
 
-  if (index < 12) {
+  if (index < 5) {
     start_address = &inode->direct[index];
     level = 0;
   }
 
-  else if (index < 12 + 128) {
+  else if (index < 5 + 128) {
     start_address = &inode->indirect;
-    levels[0] = index - 12;
+    levels[0] = index - 5;
     level = 1;
 
     // block_read(fs_device, inode->indirect, pointers);
     // return pointers[index];
   }
 
-  else if (index < 12 + 128 + 16384) {
-    index -= 12 + 128;
+  else if (index < 5 + 128 + 16384) {
+    index -= 5 + 128;
     start_address = &inode->doubly_indirect;
     levels[0] = index / 128;
     levels[1] = index % 128;
@@ -209,7 +209,7 @@ static void free_blocks(struct inode_disk* inode) {
   block_sector_t first[128];
   block_sector_t second[128];
 
-  for (int i = 0; i < 12; i++) {
+  for (int i = 0; i < 5; i++) {
     if (inode->direct[i] != 0) {
       free_map_release(inode->direct[i], 1);
     }

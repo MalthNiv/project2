@@ -28,9 +28,10 @@ struct ft_entry *frame_alloc(struct thread *cur, struct spt_entry *spte, bool lo
   if (!kpage)
   {
     fte = frame_eviction(spte);
-    if (!fte)
+    while (!fte)
     {
-      return NULL;
+      thread_yield();
+      fte = frame_eviction(spte);
     }
 
     memset(fte->kvaddr, 0, PGSIZE);

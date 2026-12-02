@@ -159,20 +159,24 @@ bool pin_buffer_pages(void *buffer, unsigned size, bool w)
         {
             return false;
         }
+        lock_acquire(&spte->spte_lock);
+        bool loaded = spte->is_loaded;
 
-        if (!spte->is_loaded)
+        if (loaded)
+        {
+            pin_frame(spte);
+        }
+
+        lock_release(&spte->spte_lock);
+
+        if(!loaded)
         {
             struct ft_entry *frame = alloc_and_load(spte);
             if (!frame)
             {
                 return false;
             }
-
             spte->is_loaded = true;
-        }
-        else
-        {
-            pin_frame(spte);
         }
 
         start_page = (char *)start_page + PGSIZE;

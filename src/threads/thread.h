@@ -113,6 +113,8 @@ struct thread
 
   struct hash spt;
   void *saved_esp;
+
+  struct dir* curr_dir;
   /* Owned by thread.c. */
   unsigned magic; /* Detects stack overflow. */
 };

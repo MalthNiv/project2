@@ -11,6 +11,7 @@
 #include "filesys/directory.h"
 #include "filesys/file.h"
 #include "filesys/filesys.h"
+#include "filesys/inode.h"
 #include "threads/flags.h"
 #include "threads/init.h"
 #include "threads/interrupt.h"
@@ -94,12 +95,23 @@ tid_t process_execute(const char *file_name)
   status->load = false;
   sema_init(&status->loaded, 0);
 
+  // Opening parent cwd so child can inherit it later
+  current_command->parent = dir_reopen(thread_current()->curr_dir);
+  if (!current_command->parent)
+  {
+    palloc_free_page(fn_copy);
+    free(current_command);
+    free(status);
+    return TID_ERROR;
+  }
+
   /* Create a new thread to execute FILE_NAME. */
   tid = thread_create(current_command->file_name, PRI_DEFAULT, start_process,
                       current_command); // pass the command as it expects one
   if (tid == TID_ERROR)
   {
     palloc_free_page(fn_copy);
+    dir_close(current_command->parent);
     free(current_command);
     free(status);
     return TID_ERROR;
@@ -139,6 +151,9 @@ static void start_process(void *current_command)
   // The child thread has now been created and be assigned it own struct
   // status_of_child
   thread_current()->my_status = cur_command->child_status;
+
+  // inheriting parent's working directory
+  thread_current()->curr_dir = cur_command->parent;
 
   struct intr_frame if_;
   bool success;
@@ -270,6 +285,13 @@ void process_exit(void)
       free(cur->my_status);
     }
     cur->my_status = NULL;
+  }
+
+  // close the working directory
+  if (thread_current()->curr_dir != NULL)
+  {
+    dir_close(thread_current()->curr_dir);
+    thread_current()->curr_dir = NULL;
   }
 
   /* Free our pages so every frame we own will leave alloc_frame
@@ -409,7 +431,7 @@ bool load(const char *file_name, void (**eip)(void), void **esp,
 
   /* Open executable file. */
   file = filesys_open(file_name);
-  if (file == NULL)
+  if (file == NULL || inode_is_dir(file_get_inode(file)))
   {
     lock_release(&lock_file);
     printf("load: %s: open failed\n", file_name);

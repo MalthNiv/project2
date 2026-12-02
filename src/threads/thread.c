@@ -9,6 +9,7 @@
 #include <bitmap.h>
 
 #include "filesys/file.h"
+#include "filesys/directory.h"
 #include "threads/flags.h"
 #include "threads/interrupt.h"
 #include "threads/intr-stubs.h"
@@ -442,6 +443,7 @@ static void init_thread(struct thread *t, const char *name, int priority)
   list_init(&t->children_held);
 
   t->running_file = NULL;
+  t->curr_dir = NULL;
 
   for (int i = 0; i < 128; i++)
   {

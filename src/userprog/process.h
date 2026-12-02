@@ -33,6 +33,7 @@ typedef struct Command
     char *file_name;
     char *parsed_array[MAX_ARGS_PER_COMMAND + 1];
     int counter;
+    struct dir* parent;
 } Command;
 
 #endif /* userprog/process.h */

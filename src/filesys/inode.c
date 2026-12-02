@@ -27,6 +27,15 @@ struct inode_disk
   uint32_t unused[110]; /* Not used. */
 };
 
+bool inode_is_dir(struct inode *inode)
+{
+  if (!inode)
+  {
+    return false;
+  }
+
+  return inode->data.is_directory;
+}
 /* Returns the number of sectors to allocate for an inode SIZE
    bytes long. */
 static inline size_t bytes_to_sectors(off_t size)
@@ -414,7 +423,7 @@ off_t inode_write_at(struct inode *inode, const void *buffer_, off_t size,
     offset += chunk_size;
     bytes_written += chunk_size;
   }
-  
+
   free(bounce);
   block_write(fs_device, inode->sector, &inode->data);
   return bytes_written;

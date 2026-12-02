@@ -23,6 +23,8 @@ struct inode_disk
   uint32_t unused[112]; /* Not used. */
 };
 
+static void free_blocks(struct inode_disk *inode);
+
 /* Returns the number of sectors to allocate for an inode SIZE
    bytes long. */
 static inline size_t bytes_to_sectors(off_t size)
@@ -131,7 +133,9 @@ static block_sector_t byte_to_sector(const struct inode *inode, off_t pos)
 static struct list open_inodes;
 
 /* Initializes the inode module. */
-void inode_init(void) { list_init(&open_inodes); }
+void inode_init(void) { 
+  list_init(&open_inodes); 
+}
 
 /* Initializes an inode with LENGTH bytes of data and
    writes the new inode to sector SECTOR on the file system
@@ -158,7 +162,6 @@ bool inode_create(block_sector_t sector, off_t length)
     disk_inode->magic = INODE_MAGIC;
     
         size_t i;
-
         for (i = 0; i < sectors; i++)
         {
           if (!alloc_block(disk_inode, i))
@@ -171,6 +174,9 @@ bool inode_create(block_sector_t sector, off_t length)
       if (!alloc_fail){
          block_write(fs_device, sector, disk_inode);
         success = true;
+    }
+    else{
+      free_blocks(disk_inode);
     }
     free(disk_inode);
   
@@ -227,6 +233,43 @@ block_sector_t inode_get_inumber(const struct inode *inode)
   return inode->sector;
 }
 
+static void free_blocks(struct inode_disk *inode){
+  block_sector_t first[128];
+  block_sector_t second[128];
+
+  for(int i = 0; i < 12; i++){
+    if(inode->direct[i]!=0){
+      free_map_release(inode->direct[i],1);
+    }
+  }
+  if(inode->indirect!=0){
+    block_read(fs_device,inode->indirect,first);
+    for(int i =0; i<128; i++){
+      if(first[i]!=0){
+        free_map_release(first[i],1);
+      }
+    }
+    free_map_release(inode->indirect,1);
+  }
+  if(inode->doubly_indirect!=0){
+    block_read(fs_device,inode->doubly_indirect,first);
+    for(int i = 0; i<128; i++){
+      if(first[i]!=0){
+        block_read(fs_device,first[i],second);
+        for(int j = 0; j<128;j++){
+          if(second[j]!=0){
+            free_map_release(second[j],1);
+          }
+        }
+        free_map_release(first[i],1);
+      }
+    }
+    free_map_release(inode->doubly_indirect,1);
+  }
+
+}
+
+
 /* Closes INODE and writes it to disk. (Does it?  Check code.)
    If this was the last reference to INODE, frees its memory.
    If INODE was also a removed inode, frees its blocks. */
@@ -246,17 +289,8 @@ void inode_close(struct inode *inode)
     /* Deallocate blocks if removed. */
     if (inode->removed)
     {
+      free_blocks(&inode->data);
       free_map_release(inode->sector, 1);
-
-      int i = 0;
-      // while (i < inode->data.max_sector)
-      // {
-      //   if (inode->data.block_allocated[i] == 1)
-      //   {
-      //     free_map_release(lookup_helper_index(&inode->data, i), 1);
-      //   }
-      // }
-      // free(inode->data.block_allocated);
     }
 
     free(inode);

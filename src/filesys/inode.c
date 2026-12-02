@@ -22,8 +22,9 @@ struct inode_disk
   block_sector_t doubly_indirect;
   char **block_allocated;
   int max_sector;
+  bool is_directory;
 
-  uint32_t unused[111]; /* Not used. */
+  uint32_t unused[110]; /* Not used. */
 };
 
 /* Returns the number of sectors to allocate for an inode SIZE
@@ -105,7 +106,7 @@ void inode_init(void) { list_init(&open_inodes); }
    device.
    Returns true if successful.
    Returns false if memory or disk allocation fails. */
-bool inode_create(block_sector_t sector, off_t length)
+bool inode_create(block_sector_t sector, off_t length, bool is_dir)
 {
   struct inode_disk *disk_inode = NULL;
   bool success = false;
@@ -125,6 +126,7 @@ bool inode_create(block_sector_t sector, off_t length)
     size_t sectors = bytes_to_sectors(length);
     disk_inode->length = length;
     disk_inode->magic = INODE_MAGIC;
+    disk_inode->is_directory = is_dir;
 
     if (alloc_block(disk_inode, 0))
     {
@@ -326,11 +328,13 @@ off_t inode_write_at(struct inode *inode, const void *buffer_, off_t size,
   while (size > 0)
   {
     /* Sector to write, starting byte offset within sector. */
-    block_sector_t sector_idx = byte_to_sector(inode, offset);
 
-    if (inode->data.block_allocated[sector_idx] == 0)
+    int idx = offset / BLOCK_SECTOR_SIZE;
+    int sector_ofs = offset % BLOCK_SECTOR_SIZE;
+
+    if (inode->data.block_allocated[idx] == 0)
     {
-      if (!alloc_block(&inode->data, sector_idx))
+      if (!alloc_block(&inode->data, idx))
       {
         if (offset > old)
         {
@@ -345,7 +349,7 @@ off_t inode_write_at(struct inode *inode, const void *buffer_, off_t size,
       }
     }
 
-    int sector_ofs = offset % BLOCK_SECTOR_SIZE;
+    block_sector_t sector_idx = byte_to_sector(inode, offset);
 
     /* Bytes left in inode, bytes left in sector, lesser of the two. */
     off_t inode_left = inode_length(inode) - offset;
@@ -356,7 +360,7 @@ off_t inode_write_at(struct inode *inode, const void *buffer_, off_t size,
     int chunk_size = size < min_left ? size : min_left;
     if (chunk_size <= 0)
     {
-      if (offset > old)
+      if (offset + size > old)
       {
         inode->data.length = offset;
       }
@@ -410,8 +414,9 @@ off_t inode_write_at(struct inode *inode, const void *buffer_, off_t size,
     offset += chunk_size;
     bytes_written += chunk_size;
   }
+  
   free(bounce);
-
+  block_write(fs_device, inode->sector, &inode->data);
   return bytes_written;
 }
 

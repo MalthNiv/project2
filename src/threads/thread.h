@@ -103,15 +103,15 @@ struct thread
   /* Shared between thread.c and synch.c. */
   struct list_elem elem; /* List element. */
 
-  struct bitmap *fd_slots;    // added by us
-  struct file_descriptor* fd_table[128]; // added by us
-  struct file *running_file;  // added by us
+  struct bitmap *fd_slots;               // added by us
+  struct file_descriptor *fd_table[128]; // added by us
+  struct file *running_file;             // added by us
 
   uint32_t *pagedir; /* Page directory. */
   struct list children_held;
   struct status_of_child *my_status;
 
-  struct dir* curr_dir;
+  struct dir *curr_dir;
   /* Owned by thread.c. */
   unsigned magic; /* Detects stack overflow. */
 };

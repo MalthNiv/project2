@@ -2,23 +2,29 @@
 
 #include <stdio.h>
 #include <syscall-nr.h>
+#include <string.h>
+#include <bitmap.h>
+
+#include "lib/debug.h"
 
 #include "devices/input.h"
 #include "devices/shutdown.h"
-#include "filesys/file.h"
-#include "filesys/filesys.h"
 #include "threads/interrupt.h"
 #include "threads/thread.h"
 #include "threads/vaddr.h"
+#include "threads/malloc.h"
 #include "userprog/pagedir.h"
 #include "userprog/process.h"
+#include "filesys/directory.h"
+#include "filesys/file.h"
+#include "filesys/inode.h"
+#include "filesys/filesys.h"
 
 struct lock lock_file;
 
 static void syscall_handler(struct intr_frame *);
 void check_addr(void *start, void *end, int fd, struct intr_frame *f, bool is_fd);
 bool fd_dir(int fd);
-void bad_exit(struct intr_frame *f);
 void handle_halt(void);
 void handle_exit(struct intr_frame *f);
 void handle_exec(struct intr_frame *f);
@@ -32,8 +38,11 @@ void handle_write(struct intr_frame *f);
 void handle_seek(struct intr_frame *f);
 void handle_tell(struct intr_frame *f);
 void handle_close(struct intr_frame *f);
-void check_addr(void *start, void *end, int fd, struct intr_frame *f, bool is_fd);
-bool fd_dir(int fd);
+void handle_chdir(struct intr_frame *f);
+void handle_mkdir(struct intr_frame *f);
+void handle_readdir(struct intr_frame *f);
+void handle_isdir(struct intr_frame *f);
+void handle_inumber(struct intr_frame *f);
 
 void syscall_init(void)
 {
@@ -184,8 +193,6 @@ void bad_exit(struct intr_frame *f)
   printf("%s: exit(%d)\n", thread_current()->name, -1);
   thread_exit();
 }
-
-void handle_halt(void) { shutdown_power_off(); }
 
 void handle_halt(void) { shutdown_power_off(); }
 

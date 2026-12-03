@@ -25,7 +25,9 @@ void filesys_init(bool format)
     PANIC("No file system device found, can't initialize file system.");
 
   inode_init();
+  dir_init();
   free_map_init();
+  
 
   if (format)
     do_format();
@@ -128,11 +130,11 @@ struct file *filesys_open(const char *name)
   }
 
   // restricting this function to only opening files since it only return files
-  if (inode_is_dir(inode))
-  {
-    inode_close(inode);
-    return NULL;
-  }
+  // if (inode_is_dir(inode))
+  // {
+  //   inode_close(inode);
+  //   return NULL;
+  // }
 
   struct file *file = file_open(inode);
   return file;
@@ -221,10 +223,9 @@ bool filesys_chdir(const char *name)
   struct dir *old_dir = thread_current()->curr_dir;
   thread_current()->curr_dir = new_dir;
 
-  if (!old_dir)
-  {
-    dir_close(old_dir);
-  }
+
+  dir_close(old_dir);
+  
 
   return true;
 }
@@ -271,12 +272,12 @@ bool filesys_mkdir(const char *name)
     return false;
   }
 
-  if (!inode_create(inode_sector, 0, true))
-  {
-    free_map_release(inode_sector, 1);
-    dir_close(dir);
-    return false;
-  }
+  // if (!inode_create(inode_sector, 0, true))
+  // {
+  //   free_map_release(inode_sector, 1);
+  //   dir_close(dir);
+  //   return false;
+  // }
 
   // Create and add the directory
   block_sector_t parent = inode_get_inumber(dir_get_inode(dir));

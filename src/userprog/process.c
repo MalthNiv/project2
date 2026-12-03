@@ -241,7 +241,6 @@ void process_exit(void)
     {
       struct file_descriptor *file_desc = cur->fd_table[i];
 
-      lock_acquire(&lock_file);
       if (file_desc->is_dir)
       {
         dir_close(file_desc->dir);
@@ -256,11 +255,11 @@ void process_exit(void)
     }
   }
 
-  if (!cur->curr_dir)
-  {
-    dir_close(cur->curr_dir);
-    cur->curr_dir = NULL;
-  }
+  // if (!cur->curr_dir)
+  // {
+  //   dir_close(cur->curr_dir);
+  //   cur->curr_dir = NULL;
+  // }
 
   file_close(cur->running_file);
   cur->running_file = NULL;

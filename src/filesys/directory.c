@@ -4,10 +4,13 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "threads/synch.h"
 #include "filesys/filesys.h"
 #include "filesys/free-map.h"
 #include "filesys/inode.h"
 #include "threads/malloc.h"
+
+static struct lock lock_dir;
 
 /* A directory. */
 struct dir
@@ -23,6 +26,10 @@ struct dir_entry
   char name[NAME_MAX + 1];     /* Null terminated file name. */
   bool in_use;                 /* In use or free? */
 };
+
+void dir_init(void){
+  lock_init(&lock_dir);
+}
 
 /* Creates a directory with space for ENTRY_CNT entries in the
    given SECTOR.  Returns true if successful, false on failure. */
@@ -151,10 +158,13 @@ bool dir_lookup(const struct dir *dir, const char *name, struct inode **inode)
   ASSERT(dir != NULL);
   ASSERT(name != NULL);
 
+  lock_acquire(&lock_dir);
+
   if (lookup(dir, name, &e, NULL))
     *inode = inode_open(e.inode_sector);
   else
     *inode = NULL;
+  lock_release(&lock_dir);
 
   return *inode != NULL;
 }
@@ -177,6 +187,7 @@ bool dir_add(struct dir *dir, const char *name, block_sector_t inode_sector)
   /* Check NAME for validity. */
   if (*name == '\0' || strlen(name) > NAME_MAX)
     return false;
+  lock_acquire(&lock_dir);
 
   /* Check that NAME is not in use. */
   if (lookup(dir, name, NULL, NULL))
@@ -202,6 +213,7 @@ bool dir_add(struct dir *dir, const char *name, block_sector_t inode_sector)
   success = inode_write_at(dir->inode, &e, sizeof e, ofs) == sizeof e;
 
 done:
+  lock_release(&lock_dir);
   return success;
 }
 
@@ -223,6 +235,8 @@ bool dir_remove(struct dir *dir, const char *name)
   {
     return false;
   }
+  
+  lock_acquire(&lock_dir);
 
   /* Find directory entry. */
   if (!lookup(dir, name, &e, &ofs))
@@ -275,6 +289,7 @@ bool dir_remove(struct dir *dir, const char *name)
 
 done:
   inode_close(inode);
+  lock_release(&lock_dir);
   return success;
 }
 
@@ -284,6 +299,8 @@ done:
 bool dir_readdir(struct dir *dir, char name[NAME_MAX + 1])
 {
   struct dir_entry e;
+  
+  lock_acquire(&lock_dir);
 
   while (inode_read_at(dir->inode, &e, sizeof e, dir->pos) == sizeof e)
   {
@@ -291,8 +308,10 @@ bool dir_readdir(struct dir *dir, char name[NAME_MAX + 1])
     if (e.in_use && strcmp(e.name, ".") != 0 && strcmp(e.name, "..") != 0)
     {
       strlcpy(name, e.name, NAME_MAX + 1);
+      lock_release(&lock_dir);
       return true;
     }
   }
+  lock_release(&lock_dir);
   return false;
 }

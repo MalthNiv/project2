@@ -110,6 +110,7 @@ struct thread {
 
   /* Owned by thread.c. */
   unsigned magic; /* Detects stack overflow. */
+  struct dir* curr_dir;
 };
 
 /* If false (default), use round-robin scheduler.

@@ -4,6 +4,7 @@
 #include <list.h>
 #include "filesys/filesys.h"
 #include "filesys/inode.h"
+#include "filesys/free-map.h"
 #include "threads/malloc.h"
 
 /* A directory. */
@@ -27,21 +28,33 @@ bool dir_create(block_sector_t sector, size_t entry_cnt, block_sector_t parent)
 {
   if (!inode_create(sector, entry_cnt * sizeof(struct dir_entry), true))
   {
+    free_map_release(sector, 1);
+    return false;
+  }
+
+  struct inode *inode = inode_open(sector);
+  if (!inode)
+  {
     return false;
   }
 
   struct dir *curr_dir = dir_open(inode_open(sector));
   if (!curr_dir)
   {
+    inode_remove(inode);
+    inode_close(inode);
     return false;
   }
 
   if (!dir_add(curr_dir, ".", sector) || !dir_add(curr_dir, "..", parent))
   {
+    inode_remove(inode);
+    inode_close(inode);
     dir_close(curr_dir);
     return false;
   }
 
+  inode_close(inode);
   dir_close(curr_dir);
   return true;
 }
@@ -51,7 +64,7 @@ bool dir_create(block_sector_t sector, size_t entry_cnt, block_sector_t parent)
 struct dir *dir_open(struct inode *inode)
 {
   struct dir *dir = calloc(1, sizeof *dir);
-  if (inode != NULL && dir != NULL)
+  if (inode != NULL && dir != NULL && inode_is_dir(inode))
   {
     dir->inode = inode;
     dir->pos = 0;
@@ -76,6 +89,11 @@ struct dir *dir_open_root(void)
    Returns a null pointer on failure. */
 struct dir *dir_reopen(struct dir *dir)
 {
+  if (!dir)
+  {
+    return NULL;
+  }
+
   return dir_open(inode_reopen(dir->inode));
 }
 
@@ -174,6 +192,7 @@ bool dir_add(struct dir *dir, const char *name, block_sector_t inode_sector)
       break;
 
   /* Write slot. */
+  memset(&e, 0, sizeof e);
   e.in_use = true;
   strlcpy(e.name, name, sizeof e.name);
   e.inode_sector = inode_sector;
@@ -211,6 +230,34 @@ bool dir_remove(struct dir *dir, const char *name)
   if (inode == NULL)
     goto done;
 
+  // Cannot remove the root directory
+  if (inode_get_inumber(inode) == ROOT_DIR_SECTOR)
+  {
+    goto done;
+  }
+
+  // If it's a diretory
+  if (inode_is_dir(inode))
+  {
+    // Can't remove open directories
+    if (get_open_cnt(inode) > 1)
+    {
+      goto done;
+    }
+
+    // Making sure the directory is empty before removing it
+    struct dir_entry entry;
+    off_t offset;
+
+    for (offset = 0; inode_read_at(inode, &entry, sizeof entry, offset) == sizeof entry; offset += sizeof entry)
+    {
+      if (entry.in_use && strcmp(entry.name, ".") != 0 && strcmp(entry.name, "..") != 0)
+      {
+        goto done;
+      }
+    }
+  }
+
   /* Erase directory entry. */
   e.in_use = false;
   if (inode_write_at(dir->inode, &e, sizeof e, ofs) != sizeof e)
@@ -235,25 +282,11 @@ bool dir_readdir(struct dir *dir, char name[NAME_MAX + 1])
   while (inode_read_at(dir->inode, &e, sizeof e, dir->pos) == sizeof e)
   {
     dir->pos += sizeof e;
-    if (e.in_use)
+    if (e.in_use && strcmp(e.name, ".") != 0 && strcmp(e.name, "..") != 0)
     {
       strlcpy(name, e.name, NAME_MAX + 1);
       return true;
     }
-  }
-  return false;
-}
-
-bool dir_readdir_for_file(struct file *file, char name[NAME_MAX+1])
-{
-  struct dir_entry e;
-  while(file_read(file, &e, sizeof e) == sizeof e)
-  {
-    if(e.in_use && strcmp(e.name, ".") != 0 && strcmp(e.name, "..") != 0)
-    {
-      strlcpy(name, e.name, NAME_MAX + 1);
-      return true;
-    }   
   }
   return false;
 }

@@ -241,19 +241,35 @@ void process_exit(void)
   {
     if (cur->fd_table[i] != NULL)
     {
+      struct file_descriptor *file_desc = cur->fd_table[i];
+
       lock_acquire(&lock_file);
-      file_close(cur->fd_table[i]);
-      lock_release(&lock_file);
+      if (file_desc->is_dir)
+      {
+        dir_close(file_desc->dir);
+      }
+      else
+      {
+        file_close(file_desc->file);
+      }
+
+      free(file_desc);
       cur->fd_table[i] = NULL;
     }
   }
 
-  lock_acquire(&lock_file);
+  if (!cur->curr_dir) 
+  {
+    dir_close(cur->curr_dir);
+    cur->curr_dir = NULL;
+  }
+
   file_close(cur->running_file);
-  lock_release(&lock_file);
   cur->running_file = NULL;
 
-  // stores the child's PCB on a list
+  lock_release(&lock_file);
+  
+  // Stores the child's PCB on a list
   while (!list_empty(&cur->children_held))
   {
     struct list_elem *elm = list_pop_front(&cur->children_held);

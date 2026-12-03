@@ -104,7 +104,7 @@ struct thread
   struct list_elem elem; /* List element. */
 
   struct bitmap *fd_slots;    // added by us
-  struct file *fd_table[128]; // added by us
+  struct file_descriptor* fd_table[128]; // added by us
   struct file *running_file;  // added by us
 
   uint32_t *pagedir; /* Page directory. */

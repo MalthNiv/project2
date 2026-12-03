@@ -1,8 +1,10 @@
 #include "filesys/inode.h"
-#include <list.h>
+
 #include <debug.h>
+#include <list.h>
 #include <round.h>
 #include <string.h>
+
 #include "filesys/filesys.h"
 #include "filesys/free-map.h"
 #include "threads/malloc.h"
@@ -17,25 +19,14 @@ struct inode_disk
   off_t length;   /* File size in bytes. */
   unsigned magic; /* Magic number. */
 
-  block_sector_t direct[12];
+  block_sector_t direct[5];
   block_sector_t indirect;
   block_sector_t doubly_indirect;
-  char **block_allocated;
-  int max_sector;
-  bool is_directory;
+  bool is_dir;
 
-  uint32_t unused[110]; /* Not used. */
+  uint32_t unused[118]; /* Not used. */
 };
 
-bool inode_is_dir(struct inode *inode)
-{
-  if (!inode)
-  {
-    return false;
-  }
-
-  return inode->data.is_directory;
-}
 /* Returns the number of sectors to allocate for an inode SIZE
    bytes long. */
 static inline size_t bytes_to_sectors(off_t size)
@@ -54,43 +45,84 @@ struct inode
   struct inode_disk data; /* Inode content. */
 };
 
-static block_sector_t lookup_helper_index(const struct inode_disk *inode, size_t index)
+static void free_blocks(struct inode_disk *inode);
+bool alloc_sector_zeroed(block_sector_t *indexed_slot);
+static block_sector_t get_sector(struct inode_disk *inode, size_t index, bool created);
+bool alloc_block(struct inode_disk *inode, int idx);
+
+bool alloc_sector_zeroed(block_sector_t *indexed_slot)
+{
+  static char zeroed[512];
+  if (*indexed_slot != 0)
+  {
+    return true;
+  }
+  if (!free_map_allocate(1, indexed_slot))
+  {
+    return false;
+  }
+  block_write(fs_device, *indexed_slot, zeroed);
+  return true;
+}
+
+static block_sector_t get_sector(struct inode_disk *inode, size_t index, bool created)
 {
   block_sector_t pointers[128];
+  block_sector_t *start_address;
+  size_t levels[2];
+  int level;
 
-  if (index < 12)
+  if (index < 5)
   {
-    return inode->direct[index];
+    start_address = &inode->direct[index];
+    level = 0;
   }
 
-  index -= 12;
-  if (index < 128)
+  else if (index < 5 + 128)
   {
-    block_read(fs_device, inode->indirect, pointers);
-    return pointers[index];
+    start_address = &inode->indirect;
+    levels[0] = index - 5;
+    level = 1;
+
+    // block_read(fs_device, inode->indirect, pointers);
+    // return pointers[index];
   }
-  index -= 128;
-  if (index < 16384)
+
+  else if (index < 5 + 128 + 16384)
   {
-    block_read(fs_device, inode->doubly_indirect, pointers);
-    block_sector_t second_level_read = pointers[index / 128];
-    block_read(fs_device, second_level_read, pointers);
-    return pointers[index % 128];
+    index -= 5 + 128;
+    start_address = &inode->doubly_indirect;
+    levels[0] = index / 128;
+    levels[1] = index % 128;
+    level = 2;
   }
-  return 0;
+  else
+  {
+    return 0;
+  }
+
+  if (*start_address == 0 && created)
+  {
+    alloc_sector_zeroed(start_address);
+  }
+  block_sector_t sector = *start_address;
+  for (int i = 0; i < level; i++)
+  {
+    block_read(fs_device, sector, pointers);
+    if (pointers[levels[i]] == 0 && created)
+    {
+      alloc_sector_zeroed(&pointers[levels[i]]);
+      block_write(fs_device, sector, pointers);
+    }
+    sector = pointers[levels[i]];
+  }
+  return sector;
 }
 
 bool alloc_block(struct inode_disk *inode, int idx)
 {
-  if (inode->block_allocated[idx] == 0)
-  {
-    if (!free_map_allocate(1, lookup_helper_index(inode, idx)))
-      return false;
-
-    inode->max_sector = max(inode->max_sector, idx);
-    inode->block_allocated[idx] = 1;
-  }
-  return true;
+  block_sector_t ans = get_sector(inode, idx, true);
+  return ans != 0;
 }
 
 /* Returns the block device sector that contains byte offset POS
@@ -100,7 +132,7 @@ bool alloc_block(struct inode_disk *inode, int idx)
 static block_sector_t byte_to_sector(const struct inode *inode, off_t pos)
 {
   ASSERT(inode != NULL);
-  return lookup_helper_index(&inode->data, pos / BLOCK_SECTOR_SIZE);
+  return get_sector(&inode->data, pos / BLOCK_SECTOR_SIZE, false);
 }
 
 /* List of open inodes, so that opening a single inode twice
@@ -128,36 +160,32 @@ bool inode_create(block_sector_t sector, off_t length, bool is_dir)
   ASSERT(sizeof *disk_inode == BLOCK_SECTOR_SIZE);
 
   disk_inode = calloc(1, sizeof *disk_inode);
-  *disk_inode->block_allocated = calloc(1, 16383);
-
   if (disk_inode != NULL)
   {
     size_t sectors = bytes_to_sectors(length);
     disk_inode->length = length;
     disk_inode->magic = INODE_MAGIC;
-    disk_inode->is_directory = is_dir;
+    disk_inode->is_dir = is_dir;
 
-    if (alloc_block(disk_inode, 0))
+    size_t i;
+
+    for (i = 0; i < sectors; i++)
+    {
+      if (!alloc_block(disk_inode, i))
+      {
+        alloc_fail = true;
+        break;
+      }
+    }
+
+    if (!alloc_fail)
     {
       block_write(fs_device, sector, disk_inode);
-
-      if (sectors > 0)
-      {
-        static char zeros[BLOCK_SECTOR_SIZE];
-        size_t i;
-
-        for (i = 1; i < sectors; i++)
-        {
-          if (!alloc_block(disk_inode, i))
-          {
-            alloc_fail = true;
-            break;
-          }
-          block_write(fs_device, lookup_helper_index(disk_inode, i), zeros);
-        }
-      }
-      if (!alloc_fail)
-        success = true;
+      success = true;
+    }
+    else
+    {
+      free_blocks(disk_inode);
     }
     free(disk_inode);
   }
@@ -213,6 +241,52 @@ block_sector_t inode_get_inumber(const struct inode *inode)
   return inode->sector;
 }
 
+static void free_blocks(struct inode_disk *inode)
+{
+  block_sector_t first[128];
+  block_sector_t second[128];
+
+  for (int i = 0; i < 5; i++)
+  {
+    if (inode->direct[i] != 0)
+    {
+      free_map_release(inode->direct[i], 1);
+    }
+  }
+  if (inode->indirect != 0)
+  {
+    block_read(fs_device, inode->indirect, first);
+    for (int i = 0; i < 128; i++)
+    {
+      if (first[i] != 0)
+      {
+        free_map_release(first[i], 1);
+      }
+    }
+    free_map_release(inode->indirect, 1);
+  }
+  if (inode->doubly_indirect != 0)
+  {
+    block_read(fs_device, inode->doubly_indirect, first);
+    for (int i = 0; i < 128; i++)
+    {
+      if (first[i] != 0)
+      {
+        block_read(fs_device, first[i], second);
+        for (int j = 0; j < 128; j++)
+        {
+          if (second[j] != 0)
+          {
+            free_map_release(second[j], 1);
+          }
+        }
+        free_map_release(first[i], 1);
+      }
+    }
+    free_map_release(inode->doubly_indirect, 1);
+  }
+}
+
 /* Closes INODE and writes it to disk. (Does it?  Check code.)
    If this was the last reference to INODE, frees its memory.
    If INODE was also a removed inode, frees its blocks. */
@@ -232,17 +306,8 @@ void inode_close(struct inode *inode)
     /* Deallocate blocks if removed. */
     if (inode->removed)
     {
+      free_blocks(&inode->data);
       free_map_release(inode->sector, 1);
-
-      int i = 0;
-      while (i < inode->data.max_sector)
-      {
-        if (inode->data.block_allocated[i] == 1)
-        {
-          free_map_release(lookup_helper_index(&inode->data, i), 1);
-        }
-      }
-      free(inode->data.block_allocated);
     }
 
     free(inode);
@@ -267,10 +332,20 @@ off_t inode_read_at(struct inode *inode, void *buffer_, off_t size,
   off_t bytes_read = 0;
   uint8_t *bounce = NULL;
 
+  // reading past EOF returns 0 bytes
+  if (offset > size)
+  {
+    return 0;
+  }
+
   while (size > 0)
   {
     /* Disk sector to read, starting byte offset within sector. */
     block_sector_t sector_idx = byte_to_sector(inode, offset);
+    if (sector_idx == -1)
+    {
+      return 0;
+    }
     int sector_ofs = offset % BLOCK_SECTOR_SIZE;
 
     /* Bytes left in inode, bytes left in sector, lesser of the two. */
@@ -314,9 +389,7 @@ off_t inode_read_at(struct inode *inode, void *buffer_, off_t size,
 
 /* Writes SIZE bytes from BUFFER into INODE, starting at OFFSET.
    Returns the number of bytes actually written, which may be
-   less than SIZE if end of file is reached or an error occurs.
-   (Normally a write at end of file would extend the inode, but
-   growth is not yet implemented.) */
+   less than SIZE if end of file is reached or an error occurs. */
 off_t inode_write_at(struct inode *inode, const void *buffer_, off_t size,
                      off_t offset)
 {
@@ -337,28 +410,22 @@ off_t inode_write_at(struct inode *inode, const void *buffer_, off_t size,
   while (size > 0)
   {
     /* Sector to write, starting byte offset within sector. */
-
-    int idx = offset / BLOCK_SECTOR_SIZE;
-    int sector_ofs = offset % BLOCK_SECTOR_SIZE;
-
-    if (inode->data.block_allocated[idx] == 0)
-    {
-      if (!alloc_block(&inode->data, idx))
-      {
-        if (offset > old)
-        {
-          inode->data.length = offset;
-        }
-        else
-        {
-          inode->data.length = old;
-        }
-
-        break;
-      }
-    }
-
     block_sector_t sector_idx = byte_to_sector(inode, offset);
+
+    // if (inode->data.block_allocated[sector_idx] == 0)
+    // {
+    //   if (!alloc_block(&inode->data, sector_idx)) {
+    //     if (offset > old) {
+    //       inode->data.length = offset;
+    //     } else {
+    //       inode->data.length = old;
+    //     }
+
+    //     break;
+    //   }
+    // }
+
+    int sector_ofs = offset % BLOCK_SECTOR_SIZE;
 
     /* Bytes left in inode, bytes left in sector, lesser of the two. */
     off_t inode_left = inode_length(inode) - offset;
@@ -369,7 +436,7 @@ off_t inode_write_at(struct inode *inode, const void *buffer_, off_t size,
     int chunk_size = size < min_left ? size : min_left;
     if (chunk_size <= 0)
     {
-      if (offset + size > old)
+      if (offset > old)
       {
         inode->data.length = offset;
       }
@@ -423,9 +490,8 @@ off_t inode_write_at(struct inode *inode, const void *buffer_, off_t size,
     offset += chunk_size;
     bytes_written += chunk_size;
   }
-
   free(bounce);
-  block_write(fs_device, inode->sector, &inode->data);
+
   return bytes_written;
 }
 
@@ -449,3 +515,18 @@ void inode_allow_write(struct inode *inode)
 
 /* Returns the length, in bytes, of INODE's data. */
 off_t inode_length(const struct inode *inode) { return inode->data.length; }
+
+int get_open_cnt(struct inode *inode)
+{
+  return inode->open_cnt;
+}
+
+bool inode_is_dir(struct inode *inode)
+{
+  if (!inode)
+  {
+    return false;
+  }
+
+  return inode->data.is_dir;
+}

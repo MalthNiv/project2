@@ -2,6 +2,7 @@
 #include <debug.h>
 #include <stdio.h>
 #include <string.h>
+#include "threads/malloc.h"
 #include "filesys/file.h"
 #include "filesys/free-map.h"
 #include "filesys/inode.h"
@@ -40,13 +41,10 @@ void filesys_done(void) { free_map_close(); }
    or if internal memory allocation fails. */
 bool filesys_create(const char *name, off_t initial_size)
 {
-  // User shouldn't be able to create . and ..
-  if (!name || strlen(name) == 0 || strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
+  if (!name || strlen(name) == 0 || initial_size < 0 || name[strlen(name) - 1] == '/')
   {
     return false;
   }
-
-  block_sector_t inode_sector = 0;
 
   char filename[NAME_MAX + 1];
   struct dir *dir = get_parent_dir(name, filename);
@@ -55,19 +53,55 @@ bool filesys_create(const char *name, off_t initial_size)
   {
     return false;
   }
-  if (strlen(filename) == 0)
+
+  // User shouldn't be able to create . and ..
+  if (strlen(filename) == 0 || strcmp(filename, ".") == 0 || strcmp(filename, "..") == 0)
   {
     dir_close(dir);
     return false;
   }
 
-  bool success = (dir != NULL && free_map_allocate(1, &inode_sector) &&
-                  inode_create(inode_sector, initial_size, false) &&
-                  dir_add(dir, filename, inode_sector));
-  if (!success && inode_sector != 0)
-    free_map_release(inode_sector, 1);
-  dir_close(dir);
+  // check if the filename already exists.
+  struct inode *exists = NULL;
 
+  if (dir_lookup(dir, filename, &exists))
+  {
+    inode_close(exists);
+    dir_close(dir);
+    return false;
+  }
+
+  block_sector_t inode_sector = 0;
+
+  // Allocate an inode for the file
+  if (!free_map_allocate(1, &inode_sector))
+  {
+    dir_close(dir);
+    return false;
+  }
+
+  if (!inode_create(inode_sector, 0, true))
+  {
+    free_map_release(inode_sector, 1);
+    dir_close(dir);
+    return false;
+  }
+
+  // Add file to the directory
+  bool success = dir_add(dir, filename, inode_sector);
+
+  if (!success)
+  {
+    struct inode *inode = inode_open(inode_sector);
+
+    if (inode != NULL)
+    {
+      inode_remove(inode);
+      inode_close(inode);
+    }
+  }
+
+  dir_close(dir);
   return success;
 }
 
@@ -80,10 +114,23 @@ struct file *filesys_open(const char *name)
 {
   if (!name || strlen(name) == 0)
   {
-    return false;
+    return NULL;
   }
 
-  return file_open(get_final_file(name));
+  struct inode *inode = get_final_file(name);
+  if (!inode)
+  {
+    return NULL;
+  }
+
+  // restricting this function to only opening files since it only return files
+  if (inode_is_dir(inode))
+  {
+    inode_close(inode);
+    return NULL;
+  }
+
+  return file_open(inode);
 }
 
 /* Deletes the file named NAME.
@@ -92,7 +139,6 @@ struct file *filesys_open(const char *name)
    or if an internal memory allocation fails. */
 bool filesys_remove(const char *name)
 {
-  // User shouldn't be able to remove . and ..
   if (!name || strlen(name) == 0)
   {
     return false;
@@ -105,13 +151,35 @@ bool filesys_remove(const char *name)
   {
     return false;
   }
+
+  // User shouldn't be able to remove . and ..
   if (strlen(filename) == 0 || strcmp(filename, ".") == 0 || strcmp(filename, "..") == 0)
   {
     dir_close(dir);
     return false;
   }
 
-  bool success = dir != NULL && dir_remove(dir, name);
+  // trailing slash has to be a directory
+  if (name[strlen(name) - 1] == '/')
+  {
+    struct inode *inode = NULL;
+    if (!dir_lookup(dir, filename, &inode))
+    {
+      dir_close(dir);
+      return false;
+    }
+
+    bool is_dir = inode_is_dir(inode);
+    inode_close(inode);
+
+    if (!is_dir)
+    {
+      dir_close(dir);
+      return false;
+    }
+  }
+
+  bool success = dir_remove(dir, filename);
   dir_close(dir);
 
   return success;
@@ -137,23 +205,27 @@ bool filesys_chdir(const char *name)
     return false;
   }
 
-  struct dir *old_dir = thread_current()->curr_dir;
-  thread_current()->curr_dir = dir_open(inode);
+  struct dir *new_dir = dir_open(inode);
 
-  if (!thread_current()->curr_dir)
+  if (!new_dir)
   {
-    thread_current()->curr_dir = old_dir;
     return false;
   }
 
-  dir_close(old_dir);
+  struct dir *old_dir = thread_current()->curr_dir;
+  thread_current()->curr_dir = new_dir;
+
+  if (!old_dir)
+  {
+    dir_close(old_dir);
+  }
+
   return true;
 }
 
 bool filesys_mkdir(const char *name)
 {
-  // User shouldn't be able to make . and ..
-  if (!name || strlen(name) == 0)
+  if (!name || name[0] == '\0')
   {
     return false;
   }
@@ -167,14 +239,17 @@ bool filesys_mkdir(const char *name)
   {
     return false;
   }
+
+  // User shouldn't be able to make . and ..
   if (strlen(filename) == 0 || strcmp(filename, ".") == 0 || strcmp(filename, "..") == 0)
   {
     dir_close(dir);
     return false;
   }
 
-  // check whether this directory already exists
+  // Directory of this name shouldn't already exist
   struct inode *exists = NULL;
+
   if (dir_lookup(dir, filename, &exists))
   {
     inode_close(exists);
@@ -182,15 +257,39 @@ bool filesys_mkdir(const char *name)
     return false;
   }
 
-  bool success = (dir != NULL && free_map_allocate(1, &inode_sector) &&
-                  dir_create(inode_sector, 2, inode_get_inumber(dir_get_inode(dir))) &&
-                  dir_add(dir, filename, inode_sector));
+  // Allocate an inode for the directory
+  if (!free_map_allocate(1, &inode_sector))
+  {
+    dir_close(dir);
+    return false;
+  }
 
-  if (!success && inode_sector != 0)
+  if (!inode_create(inode_sector, 0, true))
+  {
+    free_map_release(inode_sector, 1);
+    dir_close(dir);
+    return false;
+  }
+
+  // Create and add the directory
+  block_sector_t parent = inode_get_inumber(dir_get_inode(dir));
+
+  if (!dir_create(inode_sector, 2, parent))
+  {
+    dir_close(dir);
+    return false;
+  }
+  bool success = dir_add(dir, filename, inode_sector);
+
+  if (!success)
   {
     struct inode *inode = inode_open(inode_sector);
-    inode_remove(inode);
-    inode_close(inode);
+
+    if (inode != NULL)
+    {
+      inode_remove(inode);
+      inode_close(inode);
+    }
   }
 
   dir_close(dir);
@@ -219,8 +318,8 @@ struct inode *get_final_file(const char *path)
   }
 
   // opening normal file inode
-  struct inode *file_inode;
-  char *filename[NAME_MAX + 1];
+  struct inode *file_inode = NULL;
+  char filename[NAME_MAX + 1];
   struct dir *parent = get_parent_dir(path, filename);
 
   if (!parent)
@@ -235,23 +334,37 @@ struct inode *get_final_file(const char *path)
   }
 
   dir_close(parent);
+
+  // trailing slash check
+  if (path[strlen(path) - 1] == '/' && !inode_is_dir(file_inode))
+  {
+    inode_close(file_inode);
+    return NULL;
+  }
+
   return file_inode;
 }
 
 struct dir *get_parent_dir(const char *path, char name[NAME_MAX + 1])
 {
-  struct dir *start;
-  if (path[0] == '/') // start at root directory (absolute path)
+  if (!path || strlen(path) == 0)
+  {
+    return NULL;
+  }
+
+  struct dir *start = NULL;
+  if (path[0] == '/' || !thread_current()->curr_dir) // start at root directory (absolute path)
   {
     start = dir_open_root();
-    if (!start)
-    {
-      return NULL;
-    }
   }
   else // start at cwd (relative path)
   {
     start = dir_reopen(thread_current()->curr_dir);
+  }
+
+  if (!start)
+  {
+    return NULL;
   }
 
   // Parse the path
@@ -321,6 +434,7 @@ struct dir *get_parent_dir(const char *path, char name[NAME_MAX + 1])
     return NULL;
   }
 
+  name = "\0";
   strlcpy(name, temp, NAME_MAX + 1);
   free(path_cpy);
   return start;

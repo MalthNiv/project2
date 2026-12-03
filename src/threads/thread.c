@@ -1,5 +1,6 @@
 #include "threads/thread.h"
 
+#include <bitmap.h>
 #include <debug.h>
 #include <random.h>
 #include <stddef.h>
@@ -176,6 +177,7 @@ tid_t thread_create(const char* name, int priority, thread_func* function,
   /* Initialize thread. */
   init_thread(t, name, priority);
   tid = t->tid = allocate_tid();
+  t->fd_slots = bitmap_create(128);
 
   /* Stack frame for kernel_thread(). */
   kf = alloc_frame(t, sizeof *kf);
@@ -413,8 +415,6 @@ static void init_thread(struct thread* t, const char* name, int priority) {
   t->stack = (uint8_t*)t + PGSIZE;
   t->priority = priority;
   t->magic = THREAD_MAGIC;
-  t->open_spot = 0;
-  t->open_end = 0;
   list_init(&t->children_held);
   t->running_file = NULL;
 

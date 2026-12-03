@@ -1,5 +1,6 @@
 #include "userprog/process.h"
 
+#include <bitmap.h>
 #include <debug.h>
 #include <inttypes.h>
 #include <round.h>
@@ -241,6 +242,12 @@ void process_exit(void) {
     }
     cur->my_status = NULL;
   }
+
+  /* Free our pages so every frame we own will leave alloc_frame
+      while our page directory still exists. Eviction cannot pick one
+      of our frames after page directory is destroyed. */
+
+  bitmap_destroy(cur->fd_slots);
 
   /* Destroy the current process's page directory and switch back
      to the kernel-only page directory. */

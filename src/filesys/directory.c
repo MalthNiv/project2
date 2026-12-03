@@ -243,3 +243,17 @@ bool dir_readdir(struct dir *dir, char name[NAME_MAX + 1])
   }
   return false;
 }
+
+bool dir_readdir_for_file(struct file *file, char name[NAME_MAX+1])
+{
+  struct dir_entry e;
+  while(file_read(file, &e, sizeof e) == sizeof e)
+  {
+    if(e.in_use && strcmp(e.name, ".") != 0 && strcmp(e.name, "..") != 0)
+    {
+      strlcpy(name, e.name, NAME_MAX + 1);
+      return true;
+    }   
+  }
+  return false;
+}

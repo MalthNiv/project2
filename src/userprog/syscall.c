@@ -15,11 +15,20 @@
 #include "threads/vaddr.h"
 #include "userprog/pagedir.h"
 #include "userprog/process.h"
-#include "vm/frame.h"
-#include "vm/page.h"
-#include "vm/swap.h"
+#include <bitmap.h>
+#include "filesys/directory.h"
+
+#include "filesys/inode.h"
+
+// #include "vm/frame.h"
+// #include "vm/page.h"
+// #include "vm/swap.h"
 
 struct lock lock_file;
+
+static bool fd_dir(int fd){
+  return inode_is_dir(file_get_inode(thread_current()->fd_table[fd -2]));
+}
 
 static void syscall_handler(struct intr_frame *);
 void check_addr(void *start, void *end, int fd, struct intr_frame *f, bool is_fd);
@@ -36,6 +45,11 @@ void handle_write(struct intr_frame *f);
 void handle_seek(struct intr_frame *f);
 void handle_tell(struct intr_frame *f);
 void handle_close(struct intr_frame *f);
+void handle_chdir(struct intr_frame *f);
+void handle_mkdir(struct intr_frame *f);
+void handle_readdir(struct intr_frame *f);
+void handle_isdir(struct intr_frame *f);
+void handle_inumber(struct intr_frame *f);
 
 void syscall_init(void)
 {
@@ -45,8 +59,9 @@ void syscall_init(void)
 
 static void syscall_handler(struct intr_frame *f UNUSED)
 {
-  thread_current()->saved_esp = f->esp;
+  // thread_current()->saved_esp = f->esp;
   check_addr(f->esp, (char *)f->esp + 3, 0, f, false);
+  
   int sys_num = *((int *)f->esp);
 
   switch (sys_num)
@@ -90,6 +105,21 @@ static void syscall_handler(struct intr_frame *f UNUSED)
   case SYS_CLOSE:
     handle_close(f);
     break;
+  case SYS_CHDIR:
+    handle_chdir(f);
+    break;
+  case SYS_MKDIR:
+    handle_mkdir(f);
+    break;
+  case SYS_READDIR:
+    handle_readdir(f);
+    break;
+  case SYS_ISDIR:
+    handle_isdir(f);
+    break;
+  case SYS_INUMBER:
+    handle_inumber(f);
+    break;
   default:
     bad_exit(f);
   }
@@ -118,79 +148,73 @@ void check_addr(void *start, void *end, int fd, struct intr_frame *f, bool is_fd
 
     while (start_page <= end_page)
     {
-      if (!is_user_vaddr(start_page))
+      if (!is_user_vaddr(start_page)||pagedir_get_page(thread_current()->pagedir,start_page) == NULL)
       {
         bad_exit(f);
       }
-
-      struct spt_entry *spte = spte_lookup(&thread_current()->spt, start_page);
-
-      if (spte == NULL && !check_and_grow(start_page, thread_current()->saved_esp, f))
-      {
-        bad_exit(f);
-      }
-
       start_page = (char *)start_page + PGSIZE;
     }
   }
 }
 
-/* Stack growth */
-bool check_and_grow(void *addr, void *esp, struct intr_frame *f)
-{
 
-  if (!is_user_vaddr(addr))
-  {
-    return false;
-  }
-  // Make sure stack is <= 8 MB
-  void *max_size = (void *)((char *)PHYS_BASE - (2048 * PGSIZE));
 
-  if (addr < max_size)
-  {
-    return false;
-  }
+// /* Stack growth */
+// bool check_and_grow(void *addr, void *esp, struct intr_frame *f)
+// {
 
-  // Uses 32-byte check because of the PUSHA instruction mentioned in project details
-  void *border = (void *)((char *)esp - 32);
-  if (addr < border)
-  {
-    return false;
-  }
+//   if (!is_user_vaddr(addr))
+//   {
+//     return false;
+//   }
+//   // Make sure stack is <= 8 MB
+//   void *max_size = (void *)((char *)PHYS_BASE - (2048 * PGSIZE));
 
-  struct spt_entry *spte = spte_init(pg_round_down(addr), true, 0, 0, 0, NULL);
-  if (!spte)
-  {
-    return false;
-  }
+//   if (addr < max_size)
+//   {
+//     return false;
+//   }
 
-  spte->file_backed = false;
-  spte->swapped = false;
-  spte->all_zero = true;
-  hash_insert(&thread_current()->spt, &spte->hash_elem);
+//   // Uses 32-byte check because of the PUSHA instruction mentioned in project details
+//   void *border = (void *)((char *)esp - 32);
+//   if (addr < border)
+//   {
+//     return false;
+//   }
 
-  struct ft_entry *frame = frame_alloc(thread_current(), spte, true);
-  if (!frame)
-  {
-    bad_exit(f);
-  }
-  memset(frame->kvaddr, 0, PGSIZE);
+//   struct spt_entry *spte = spte_init(pg_round_down(addr), true, 0, 0, 0, NULL);
+//   if (!spte)
+//   {
+//     return false;
+//   }
 
-  bool set = pagedir_set_page(thread_current()->pagedir, spte->uaddr, frame->kvaddr,
-                              spte->writable);
+//   spte->file_backed = false;
+//   spte->swapped = false;
+//   spte->all_zero = true;
+//   hash_insert(&thread_current()->spt, &spte->hash_elem);
 
-  if (!set)
-  {
-    free_frame(spte);
-    bad_exit(f);
-  }
+//   struct ft_entry *frame = frame_alloc(thread_current(), spte, true);
+//   if (!frame)
+//   {
+//     bad_exit(f);
+//   }
+//   memset(frame->kvaddr, 0, PGSIZE);
 
-  spte->is_loaded = true;
-  lock_acquire(&frame_lock);
-  frame->locked = false;
-  lock_release(&frame_lock);
-  return true;
-}
+//   bool set = pagedir_set_page(thread_current()->pagedir, spte->uaddr, frame->kvaddr,
+//                               spte->writable);
+
+//   if (!set)
+//   {
+//     free_frame(spte);
+//     bad_exit(f);
+//   }
+
+//   spte->is_loaded = true;
+//   lock_acquire(&frame_lock);
+//   frame->locked = false;
+//   lock_release(&frame_lock);
+//   return true;
+// }
 
 /* Exit with -1 whenever necessary */
 void bad_exit(struct intr_frame *f)
@@ -354,6 +378,11 @@ void handle_filesize(struct intr_frame *f)
   int fd = *((int *)esp);
   check_addr(NULL, NULL, fd, f, true);
 
+  if(fd_dir(fd)){
+    f->eax = -1;
+    return;
+  }
+
   // Synchronized file access
   lock_acquire(&lock_file);
   f->eax = file_length(thread_current()->fd_table[fd - 2]);
@@ -395,20 +424,25 @@ void handle_read(struct intr_frame *f)
   }
   check_addr(NULL, NULL, fd, f, true); // delayed checked because we needed fd == 0
 
-  if (!pin_buffer_pages(buffer, size, true))
-  {
-    bad_exit(f);
+  if(fd_dir(fd)){
+    f->eax = -1;
+    return;
   }
+
+  // if (!pin_buffer_pages(buffer, size, true))
+  // {
+  //   bad_exit(f);
+  // }
 
   // Synchronized file access
   lock_acquire(&lock_file);
   f->eax = file_read(thread_current()->fd_table[fd - 2], buffer, size);
   lock_release(&lock_file);
 
-  if (!unpin_buffer_pages(buffer, size))
-  {
-    bad_exit(f);
-  }
+  // if (!unpin_buffer_pages(buffer, size))
+  // {
+  //   bad_exit(f);
+  // }
 }
 
 void handle_write(struct intr_frame *f)
@@ -449,21 +483,24 @@ void handle_write(struct intr_frame *f)
     return;
   }
   check_addr(NULL, NULL, fd, f, true); // delayed fd check
-
-  if (!pin_buffer_pages(buffer, size, false))
-  {
-    bad_exit(f);
+  if(fd_dir(fd)){
+    f->eax = -1;
+    return;
   }
+  // if (!pin_buffer_pages(buffer, size, false))
+  // {
+  //   bad_exit(f);
+  // }
 
   // Synchronized file access
   lock_acquire(&lock_file);
   f->eax = file_write(thread_current()->fd_table[fd - 2], buffer, size);
   lock_release(&lock_file);
 
-  if (!unpin_buffer_pages(buffer, size))
-  {
-    bad_exit(f);
-  }
+  // if (!unpin_buffer_pages(buffer, size))
+  // {
+  //   bad_exit(f);
+  // }
 }
 
 void handle_seek(struct intr_frame *f)
@@ -473,6 +510,10 @@ void handle_seek(struct intr_frame *f)
   check_addr(esp, (char *)esp + 3, 0, f, false);
   int fd = *((int *)esp);
   check_addr(NULL, NULL, fd, f, true);
+  if(fd_dir(fd)){
+    f->eax = -1;
+    return;
+  }
 
   // Get size
   esp += 4;
@@ -507,6 +548,10 @@ void handle_close(struct intr_frame *f)
   check_addr(esp, (char *)esp + 3, 0, f, false);
   int fd = *((int *)esp);
   check_addr(NULL, NULL, fd, f, true);
+  if(fd_dir(fd)){
+    f->eax = -1;
+    return;
+  }
 
   // Synchronized file access
   struct thread *cur = thread_current();
@@ -515,4 +560,76 @@ void handle_close(struct intr_frame *f)
   lock_release(&lock_file);
   cur->fd_table[fd - 2] = NULL;
   bitmap_reset(cur->fd_slots, fd - 2);
+}
+
+void handle_chdir(struct intr_frame *f){
+  char *esp = (char *)f->esp + 4;
+  check_addr(esp, (char *)esp + 3, 0, f, false);
+  char *directory = *((char **)esp);
+
+  char *end = directory;
+  while(*end!='\0'){
+    end = end + 1;
+  }
+  check_addr(directory, end, 0, f, false);
+
+  // Synchronized file access
+  lock_acquire(&lock_file);
+  f->eax = filesys_chdir(directory);
+  lock_release(&lock_file);
+}
+
+void handle_mkdir(struct intr_frame *f){
+  char *esp = (char *)f->esp + 4;
+  check_addr(esp, (char *)esp + 3, 0, f, false);
+  char *directory = *((char **)esp);
+  
+  char *end = directory;
+  while(end!='\0'){
+    end = end + 1;
+  }
+  check_addr(directory, end, 0, f, false);
+
+  // Synchronized file access
+  lock_acquire(&lock_file);
+  f->eax = filesys_mkdir(directory);
+  lock_release(&lock_file);
+}
+
+void handle_isdir(struct intr_frame *f){
+  char *esp = (char *)f->esp + 4;
+  check_addr(esp, (char *)esp + 3, 0, f, false);
+  int fd = *(int*)(esp);
+  check_addr(NULL,NULL,fd,f,true);
+  
+  lock_acquire(&lock_file);
+  f->eax = fd_dir(fd);
+  lock_release(&lock_file);
+}
+void handle_readdir(struct intr_frame *f){
+  char *esp = (char *)f->esp + 4;
+  check_addr(esp, (char *)esp + 3, 0, f, false);
+  int fd = *((int*)esp);
+  check_addr(NULL,NULL,fd,f,true);
+  
+  esp +=4;
+  check_addr(esp, (char *)esp + 3, 0, f, false);
+  char *name = *((char**)esp);
+  check_addr(name,name+NAME_MAX,0,f,false);
+
+  if(!fd_dir(fd)){
+    f->eax = false;
+    return;
+  }
+  lock_acquire(&lock_file);
+  f->eax = dir_readdir_for_file(thread_current()->fd_table[fd-2],name);
+  lock_release(&lock_file);
+}
+void handle_inumber(struct intr_frame *f){
+  char *esp = (char*)f->esp +4;
+  check_addr(esp,(char*)esp+3,0,f, false);
+  int fd = *((int*)esp);
+  check_addr(NULL,NULL,fd,f,true);
+
+  f->eax = inode_get_inumber(file_get_inode(thread_current()->fd_table[fd-2]));
 }

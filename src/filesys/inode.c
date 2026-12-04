@@ -8,9 +8,11 @@
 #include "filesys/filesys.h"
 #include "filesys/free-map.h"
 #include "threads/malloc.h"
+#include "threads/synch.h"
 
 /* Identifies an inode. */
 #define INODE_MAGIC 0x494e4f44
+struct lock inode_list_lock;
 
 /* On-disk inode.
    Must be exactly BLOCK_SECTOR_SIZE bytes long. */
@@ -43,10 +45,15 @@ struct inode
   bool removed;           /* True if deleted, false otherwise. */
   int deny_write_cnt;     /* 0: writes ok, >0: deny writes. */
   struct inode_disk data; /* Inode content. */
+
+  /* Inode-level synchronization */
+  struct lock inode_lock;
+  struct lock eof_lock;
+  struct lock dir_lock;
 };
 
-static void free_blocks(struct inode_disk *inode);
 bool alloc_sector_zeroed(block_sector_t *indexed_slot);
+static void free_blocks(struct inode_disk *inode);
 static block_sector_t get_sector(struct inode_disk *inode, size_t index, bool created);
 bool alloc_block(struct inode_disk *inode, int idx);
 
@@ -141,7 +148,10 @@ static block_sector_t byte_to_sector(struct inode *inode, off_t pos)
     return 0;
   }
 
-  return get_sector(&inode->data, pos / BLOCK_SECTOR_SIZE, false);
+  lock_acquire(&inode->inode_lock);
+  block_sector_t sector = get_sector(&inode->data, pos / BLOCK_SECTOR_SIZE, false);
+  lock_release(&inode->inode_lock);
+  return sector;
 }
 
 /* List of open inodes, so that opening a single inode twice
@@ -149,7 +159,11 @@ static block_sector_t byte_to_sector(struct inode *inode, off_t pos)
 static struct list open_inodes;
 
 /* Initializes the inode module. */
-void inode_init(void) { list_init(&open_inodes); }
+void inode_init(void)
+{
+  list_init(&open_inodes);
+  lock_init(&inode_list_lock);
+}
 
 /* Initializes an inode with LENGTH bytes of data and
    writes the new inode to sector SECTOR on the file system
@@ -210,13 +224,16 @@ struct inode *inode_open(block_sector_t sector)
   struct inode *inode;
 
   /* Check whether this inode is already open. */
+  lock_acquire(&inode_list_lock);
+
   for (e = list_begin(&open_inodes); e != list_end(&open_inodes);
        e = list_next(e))
   {
     inode = list_entry(e, struct inode, elem);
     if (inode->sector == sector)
     {
-      inode_reopen(inode);
+      inode->open_cnt++;
+      lock_release(&inode_list_lock);
       return inode;
     }
   }
@@ -224,15 +241,25 @@ struct inode *inode_open(block_sector_t sector)
   /* Allocate memory. */
   inode = malloc(sizeof *inode);
   if (inode == NULL)
+  {
+    lock_release(&inode_list_lock);
     return NULL;
+  }
 
   /* Initialize. */
-  list_push_front(&open_inodes, &inode->elem);
   inode->sector = sector;
   inode->open_cnt = 1;
   inode->deny_write_cnt = 0;
   inode->removed = false;
+  lock_init(&inode->inode_lock);
+  lock_init(&inode->eof_lock);
+  lock_init(&inode->dir_lock);
+
   block_read(fs_device, inode->sector, &inode->data);
+
+  list_push_front(&open_inodes, &inode->elem);
+  lock_release(&inode_list_lock);
+
   return inode;
 }
 
@@ -240,7 +267,11 @@ struct inode *inode_open(block_sector_t sector)
 struct inode *inode_reopen(struct inode *inode)
 {
   if (inode != NULL)
+  {
+    lock_acquire(&inode_list_lock);
     inode->open_cnt++;
+    lock_release(&inode_list_lock);
+  }
   return inode;
 }
 
@@ -274,6 +305,7 @@ static void free_blocks(struct inode_disk *inode)
     }
     free_map_release(inode->indirect, 1);
   }
+
   if (inode->doubly_indirect != 0)
   {
     block_read(fs_device, inode->doubly_indirect, first);
@@ -305,25 +337,28 @@ void inode_close(struct inode *inode)
   if (inode == NULL)
     return;
 
+  lock_acquire(&inode_list_lock);
   /* Release resources if this was the last opener. */
   if (--inode->open_cnt == 0)
   {
     /* Remove from inode list and release lock. */
     list_remove(&inode->elem);
+    bool removed = inode->removed;
+
+    lock_release(&inode_list_lock);
 
     /* Deallocate blocks if removed. */
-    if (inode->removed)
+    if (removed)
     {
       free_blocks(&inode->data);
       free_map_release(inode->sector, 1);
     }
-    else
-    {
-      // metadata persistence
-      block_write(fs_device, inode->sector, &inode->data);
-    }
 
     free(inode);
+  }
+  else
+  {
+    lock_release(&inode_list_lock);
   }
 }
 
@@ -332,7 +367,10 @@ void inode_close(struct inode *inode)
 void inode_remove(struct inode *inode)
 {
   ASSERT(inode != NULL);
+
+  lock_acquire(&inode_list_lock);
   inode->removed = true;
+  lock_release(&inode_list_lock);
 }
 
 /* Reads SIZE bytes from INODE into BUFFER, starting at position OFFSET.
@@ -354,11 +392,20 @@ off_t inode_read_at(struct inode *inode, void *buffer_, off_t size,
   while (size > 0)
   {
     /* Disk sector to read, deal with reading sparse files too. */
-    block_sector_t sector_idx = byte_to_sector(inode, offset);
-    int sector_ofs = offset % BLOCK_SECTOR_SIZE;
+    lock_acquire(&inode->inode_lock);
+
+    off_t inode_left = inode->data.length - offset;
+    if (inode_left <= 0)
+    {
+      lock_release(&inode->inode_lock);
+      break;
+    }
+
+    block_sector_t sector_idx = get_sector(&inode->data, offset / BLOCK_SECTOR_SIZE, false);
+    lock_release(&inode->inode_lock);
 
     /* Bytes left in inode, bytes left in sector, lesser of the two. */
-    off_t inode_left = inode_length(inode) - offset;
+    int sector_ofs = offset % BLOCK_SECTOR_SIZE;
     int sector_left = BLOCK_SECTOR_SIZE - sector_ofs;
     int min_left = inode_left < sector_left ? inode_left : sector_left;
 
@@ -403,24 +450,53 @@ off_t inode_read_at(struct inode *inode, void *buffer_, off_t size,
 /* Writes SIZE bytes from BUFFER into INODE, starting at OFFSET.
    Returns the number of bytes actually written, which may be
    less than SIZE if end of file is reached or an error occurs. */
-off_t inode_write_at(struct inode *inode, const void *buffer_, off_t size,
-                     off_t offset)
+off_t inode_write_at(struct inode *inode, const void *buffer_, off_t size, off_t offset)
 {
   const uint8_t *buffer = buffer_;
   off_t bytes_written = 0;
   uint8_t *bounce = NULL;
+  bool changed = false;
+  off_t old_len = inode_length(inode);
 
+  lock_acquire(&inode->inode_lock);
   if (inode->deny_write_cnt || offset < 0 || size <= 0)
+  {
+    lock_release(&inode->inode_lock);
     return 0;
+  }
+  lock_release(&inode->inode_lock);
+
+  bool at_eof = offset + size > inode_length(inode);
+  if (at_eof)
+  {
+    lock_acquire(&inode->eof_lock);
+
+    if (offset + size <= inode_length(inode))
+    {
+      lock_release(&inode->eof_lock);
+      at_eof = false;
+    }
+  }
 
   while (size > 0)
   {
     /* Sector to write, starting byte offset within sector. */
-    block_sector_t sector_idx = get_sector(&inode->data, offset / BLOCK_SECTOR_SIZE, true);
+    lock_acquire(&inode->inode_lock);
+    block_sector_t sector_idx = get_sector(&inode->data, offset / BLOCK_SECTOR_SIZE, false);
+    lock_release(&inode->inode_lock);
 
     if (sector_idx == 0)
     {
-      break;
+      changed = true;
+
+      lock_acquire(&inode->inode_lock);
+      sector_idx = get_sector(&inode->data, offset / BLOCK_SECTOR_SIZE, true);
+      lock_release(&inode->inode_lock);
+
+      if (sector_idx == 0)
+      {
+        break;
+      }
     }
 
     int sector_ofs = offset % BLOCK_SECTOR_SIZE;
@@ -471,14 +547,24 @@ off_t inode_write_at(struct inode *inode, const void *buffer_, off_t size,
     bytes_written += chunk_size;
 
     /* Update inode length */
-    if (offset > inode->data.length)
+    if (offset > inode_length(inode))
     {
+      lock_acquire(&inode->inode_lock);
       inode->data.length = offset;
+      lock_release(&inode->inode_lock);
     }
   }
 
   // File persistence
-  block_write(fs_device, inode->sector, &inode->data);
+  if (changed || inode_length(inode) != old_len)
+  {
+    block_write(fs_device, inode->sector, &inode->data);
+  }
+
+  if (at_eof)
+  {
+    lock_release(&inode->eof_lock);
+  }
 
   free(bounce);
   return bytes_written;
@@ -488,7 +574,10 @@ off_t inode_write_at(struct inode *inode, const void *buffer_, off_t size,
    May be called at most once per inode opener. */
 void inode_deny_write(struct inode *inode)
 {
+  lock_acquire(&inode->inode_lock);
   inode->deny_write_cnt++;
+  lock_release(&inode->inode_lock);
+
   ASSERT(inode->deny_write_cnt <= inode->open_cnt);
 }
 
@@ -499,23 +588,30 @@ void inode_allow_write(struct inode *inode)
 {
   ASSERT(inode->deny_write_cnt > 0);
   ASSERT(inode->deny_write_cnt <= inode->open_cnt);
+
+  lock_acquire(&inode->inode_lock);
   inode->deny_write_cnt--;
+  lock_release(&inode->inode_lock);
 }
 
 /* Returns the length, in bytes, of INODE's data. */
-off_t inode_length(const struct inode *inode) { return inode->data.length; }
+off_t inode_length(struct inode *inode)
+{
+  lock_acquire(&inode->inode_lock);
+  off_t len = inode->data.length;
+  lock_release(&inode->inode_lock);
+  return len;
+}
 
 int get_open_cnt(struct inode *inode)
 {
-  return inode->open_cnt;
+  lock_acquire(&inode_list_lock);
+  off_t cnt = inode->open_cnt;
+  lock_release(&inode_list_lock);
+  return cnt;
 }
 
 bool inode_is_dir(struct inode *inode)
 {
-  if (!inode)
-  {
-    return false;
-  }
-
   return inode->data.is_dir;
 }

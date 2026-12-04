@@ -317,11 +317,11 @@ void inode_close(struct inode *inode)
       free_blocks(&inode->data);
       free_map_release(inode->sector, 1);
     }
-    else
-    {
-      // metadata persistence
-      block_write(fs_device, inode->sector, &inode->data);
-    }
+    // else
+    // {
+    //   // metadata persistence
+    //   block_write(fs_device, inode->sector, &inode->data);
+    // }
 
     free(inode);
   }
@@ -409,18 +409,26 @@ off_t inode_write_at(struct inode *inode, const void *buffer_, off_t size,
   const uint8_t *buffer = buffer_;
   off_t bytes_written = 0;
   uint8_t *bounce = NULL;
+  bool diff = false;
 
   if (inode->deny_write_cnt || offset < 0 || size <= 0)
     return 0;
 
+
   while (size > 0)
   {
+
     /* Sector to write, starting byte offset within sector. */
-    block_sector_t sector_idx = get_sector(&inode->data, offset / BLOCK_SECTOR_SIZE, true);
+    block_sector_t sector_idx = get_sector(&inode->data, offset / BLOCK_SECTOR_SIZE, false);
+
 
     if (sector_idx == 0)
     {
-      break;
+      sector_idx = get_sector(&inode->data, offset / BLOCK_SECTOR_SIZE, true);
+      if (sector_idx == 0){
+        break;
+      }
+      diff = true;
     }
 
     int sector_ofs = offset % BLOCK_SECTOR_SIZE;
@@ -474,12 +482,15 @@ off_t inode_write_at(struct inode *inode, const void *buffer_, off_t size,
     if (offset > inode->data.length)
     {
       inode->data.length = offset;
+      diff = true;
     }
   }
 
   // File persistence
-  block_write(fs_device, inode->sector, &inode->data);
-
+  if(diff){
+    block_write(fs_device, inode->sector, &inode->data);
+  }
+  
   free(bounce);
   return bytes_written;
 }

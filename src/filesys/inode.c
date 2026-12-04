@@ -77,17 +77,12 @@ static block_sector_t get_sector(struct inode_disk *inode, size_t index, bool cr
     start_address = &inode->direct[index];
     level = 0;
   }
-
   else if (index < 5 + 128)
   {
     start_address = &inode->indirect;
     levels[0] = index - 5;
     level = 1;
-
-    // block_read(fs_device, inode->indirect, pointers);
-    // return pointers[index];
   }
-
   else if (index < 5 + 128 + 16384)
   {
     index -= 5 + 128;
@@ -101,17 +96,25 @@ static block_sector_t get_sector(struct inode_disk *inode, size_t index, bool cr
     return 0;
   }
 
-  if (*start_address == 0 && created)
+  if (*start_address == 0)
   {
-    alloc_sector_zeroed(start_address);
+    if (!created || !alloc_sector_zeroed(start_address))
+    {
+      return 0;
+    }
   }
+
   block_sector_t sector = *start_address;
   for (int i = 0; i < level; i++)
   {
     block_read(fs_device, sector, pointers);
-    if (pointers[levels[i]] == 0 && created)
+    if (pointers[levels[i]] == 0)
     {
-      alloc_sector_zeroed(&pointers[levels[i]]);
+      if (!created || !alloc_sector_zeroed(&pointers[levels[i]]))
+      {
+        return 0;
+      }
+
       block_write(fs_device, sector, pointers);
     }
     sector = pointers[levels[i]];
@@ -127,11 +130,17 @@ bool alloc_block(struct inode_disk *inode, int idx)
 
 /* Returns the block device sector that contains byte offset POS
    within INODE.
-   Returns -1 if INODE does not contain data for a byte at offset
+   Returns 0 if INODE does not contain data for a byte at offset
    POS. */
-static block_sector_t byte_to_sector(const struct inode *inode, off_t pos)
+static block_sector_t byte_to_sector(struct inode *inode, off_t pos)
 {
   ASSERT(inode != NULL);
+
+  if (pos < 0 || pos >= inode->data.length)
+  {
+    return 0;
+  }
+
   return get_sector(&inode->data, pos / BLOCK_SECTOR_SIZE, false);
 }
 
@@ -301,13 +310,17 @@ void inode_close(struct inode *inode)
   {
     /* Remove from inode list and release lock. */
     list_remove(&inode->elem);
-    // block_write(fs_device, inode->sector, &inode->data);
 
     /* Deallocate blocks if removed. */
     if (inode->removed)
     {
       free_blocks(&inode->data);
       free_map_release(inode->sector, 1);
+    }
+    else
+    {
+      // metadata persistence
+      block_write(fs_device, inode->sector, &inode->data);
     }
 
     free(inode);
@@ -340,12 +353,8 @@ off_t inode_read_at(struct inode *inode, void *buffer_, off_t size,
 
   while (size > 0)
   {
-    /* Disk sector to read, starting byte offset within sector. */
+    /* Disk sector to read, deal with reading sparse files too. */
     block_sector_t sector_idx = byte_to_sector(inode, offset);
-    if (sector_idx == -1)
-    {
-      return 0;
-    }
     int sector_ofs = offset % BLOCK_SECTOR_SIZE;
 
     /* Bytes left in inode, bytes left in sector, lesser of the two. */
@@ -358,7 +367,11 @@ off_t inode_read_at(struct inode *inode, void *buffer_, off_t size,
     if (chunk_size <= 0)
       break;
 
-    if (sector_ofs == 0 && chunk_size == BLOCK_SECTOR_SIZE)
+    if (sector_idx == 0)
+    {
+      memset(buffer + bytes_read, 0, chunk_size);
+    }
+    else if (sector_ofs == 0 && chunk_size == BLOCK_SECTOR_SIZE)
     {
       /* Read full sector directly into caller's buffer. */
       block_read(fs_device, sector_idx, buffer + bytes_read);
@@ -397,52 +410,29 @@ off_t inode_write_at(struct inode *inode, const void *buffer_, off_t size,
   off_t bytes_written = 0;
   uint8_t *bounce = NULL;
 
-  if (inode->deny_write_cnt)
+  if (inode->deny_write_cnt || offset < 0 || size <= 0)
     return 0;
-
-  off_t old = inode->data.length;
-  if (offset + size > inode->data.length)
-  {
-    inode->data.length = offset + size;
-  }
 
   while (size > 0)
   {
     /* Sector to write, starting byte offset within sector. */
-    block_sector_t sector_idx = byte_to_sector(inode, offset);
+    block_sector_t sector_idx = get_sector(&inode->data, offset / BLOCK_SECTOR_SIZE, true);
 
-    // if (inode->data.block_allocated[sector_idx] == 0)
-    // {
-    //   if (!alloc_block(&inode->data, sector_idx)) {
-    //     if (offset > old) {
-    //       inode->data.length = offset;
-    //     } else {
-    //       inode->data.length = old;
-    //     }
-
-    //     break;
-    //   }
-    // }
+    if (sector_idx == 0)
+    {
+      break;
+    }
 
     int sector_ofs = offset % BLOCK_SECTOR_SIZE;
 
     /* Bytes left in inode, bytes left in sector, lesser of the two. */
-    off_t inode_left = inode_length(inode) - offset;
     int sector_left = BLOCK_SECTOR_SIZE - sector_ofs;
-    int min_left = inode_left < sector_left ? inode_left : sector_left;
+    int min_left = size < sector_left ? size : sector_left;
 
     /* Number of bytes to actually write into this sector. */
     int chunk_size = size < min_left ? size : min_left;
     if (chunk_size <= 0)
     {
-      if (offset > old)
-      {
-        inode->data.length = offset;
-      }
-      else
-      {
-        inode->data.length = old;
-      }
       break;
     }
 
@@ -459,15 +449,6 @@ off_t inode_write_at(struct inode *inode, const void *buffer_, off_t size,
         bounce = malloc(BLOCK_SECTOR_SIZE);
         if (bounce == NULL)
         {
-          if (offset > old)
-          {
-            inode->data.length = offset;
-          }
-          else
-          {
-            inode->data.length = old;
-          }
-
           break;
         }
       }
@@ -488,9 +469,18 @@ off_t inode_write_at(struct inode *inode, const void *buffer_, off_t size,
     size -= chunk_size;
     offset += chunk_size;
     bytes_written += chunk_size;
-  }
-  free(bounce);
 
+    /* Update inode length */
+    if (offset > inode->data.length)
+    {
+      inode->data.length = offset;
+    }
+  }
+
+  // File persistence
+  block_write(fs_device, inode->sector, &inode->data);
+
+  free(bounce);
   return bytes_written;
 }
 

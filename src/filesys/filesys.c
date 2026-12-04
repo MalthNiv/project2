@@ -27,7 +27,6 @@ void filesys_init(bool format)
   inode_init();
   dir_init();
   free_map_init();
-  
 
   if (format)
     do_format();
@@ -223,9 +222,7 @@ bool filesys_chdir(const char *name)
   struct dir *old_dir = thread_current()->curr_dir;
   thread_current()->curr_dir = new_dir;
 
-
   dir_close(old_dir);
-  
 
   return true;
 }

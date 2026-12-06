@@ -1,4 +1,4 @@
-                   +-------------------------+
+               +-------------------------+
                     |           CS 439        |
                     | PROJECT 4: FILE SYSTEMS |
                     |      DESIGN DOCUMENT    |
@@ -53,7 +53,7 @@ CS login: annika21@cs.utexas.edu
 Email: aes5956@my.utexas.edu
 Unique Number: 55260
 
-Slip days used on this project: 1
+Slip days used on this project: 2
 
 ---- PRELIMINARIES ----
 
@@ -249,7 +249,7 @@ Each directory’s inode has its own dir_lock(struct inode, inode.h). The dir_lo
 >> prevent it?
 >>
 
-No, if a directory is open, it cannot be removed. In dir_remove() in directory.c, if the inode belongs to a directory, we check whether its open count is greater than 1 using get_open_cnt(). If it is, we close the inode, release the parent’s dir_lock for that inode, and then return false without removing the directory. If the directory is a process’s current working directory, that will be reflected in open_cnt for that inode, so it doesn’t need to be handled separately. The directory can only be removed if it’s not open and only includes “.” and “..”.
+No, if a directory is open, it cannot be removed. In dir_remove() in directory.c, if the inode belongs to a directory, we check whether its open count is greater than 1 using get_open_cnt(). If it is, we close the inode, release the parent’s dir_lock, and then return false without removing the directory. If the directory is a process’s current working directory, that will be reflected in open_cnt for that inode, so it doesn’t need to be handled separately. The directory can only be removed if it’s not open and only includes “.” and “..”.
 
 ---- RATIONALE ----
 
@@ -297,6 +297,4 @@ the semester.
 >> Any other comments?
 >>
 
-
-
-
+Thank you!

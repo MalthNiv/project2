@@ -261,6 +261,7 @@ void inode_close(struct inode* inode) {
   if (inode == NULL) return;
 
   lock_acquire(&inode_list_lock);
+  lock_acquire(&inode->dir_lock);
   /* Release resources if this was the last opener. */
   if (--inode->open_cnt == 0) {
     /* Remove from inode list and release lock. */
@@ -274,9 +275,12 @@ void inode_close(struct inode* inode) {
       free_blocks(&inode->data);
       free_map_release(inode->sector, 1);
     }
+    lock_release(&inode->dir_lock);
 
     free(inode);
   } else {
+    lock_release(&inode->dir_lock);
+
     lock_release(&inode_list_lock);
   }
 }

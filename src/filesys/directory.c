@@ -10,8 +10,6 @@
 #include "threads/malloc.h"
 #include "threads/synch.h"
 
-static struct lock name_lock;
-
 /* A directory. */
 struct dir {
   struct inode* inode; /* Backing store. */
@@ -25,7 +23,7 @@ struct dir_entry {
   bool in_use;                 /* In use or free? */
 };
 
-void dir_init(void) { lock_init(&name_lock); }
+void dir_init(void) {}
 
 /* Creates a directory with space for ENTRY_CNT entries in the
    given SECTOR.  Returns true if successful, false on failure. */
@@ -63,9 +61,12 @@ bool dir_create(block_sector_t sector, size_t entry_cnt,
    it takes ownership.  Returns a null pointer on failure. */
 struct dir* dir_open(struct inode* inode) {
   struct dir* dir = calloc(1, sizeof *dir);
+  // lock_init(&dir->inode->dir_lock);
   if (inode != NULL && dir != NULL) {
+    // lock_acquire(&inode->inode_lock);
     dir->inode = inode;
     dir->pos = 0;
+    // lock_release(&inode->inode_lock);
     return dir;
   } else {
     inode_close(inode);
@@ -92,8 +93,10 @@ struct dir* dir_reopen(struct dir* dir) {
 
 /* Destroys DIR and frees associated resources. */
 void dir_close(struct dir* dir) {
+  // lock_acquire(&dir->inode->dir_lock);
   if (dir != NULL) {
     inode_close(dir->inode);
+    // lock_release(&dir->inode->dir_lock);
     free(dir);
   }
 }
@@ -114,13 +117,17 @@ static bool lookup(const struct dir* dir, const char* name,
   ASSERT(dir != NULL);
   ASSERT(name != NULL);
 
+  // lock_acquire(&dir->inode->dir_lock);
+
   for (ofs = 0; inode_read_at(dir->inode, &e, sizeof e, ofs) == sizeof e;
        ofs += sizeof e)
     if (e.in_use && !strcmp(name, e.name)) {
       if (ep != NULL) *ep = e;
       if (ofsp != NULL) *ofsp = ofs;
+      // lock_release(&dir->inode->dir_lock);
       return true;
     }
+  // lock_release(&dir->inode->dir_lock);
   return false;
 }
 
@@ -134,10 +141,14 @@ bool dir_lookup(const struct dir* dir, const char* name, struct inode** inode) {
   ASSERT(dir != NULL);
   ASSERT(name != NULL);
 
+  // lock_acquire(&dir->inode->dir_lock);
+
   if (lookup(dir, name, &e, NULL))
     *inode = inode_open(e.inode_sector);
   else
     *inode = NULL;
+
+  // lock_release(&dir->inode->dir_lock);
 
   return *inode != NULL;
 }
@@ -159,7 +170,7 @@ bool dir_add(struct dir* dir, const char* name, block_sector_t inode_sector) {
   /* Check NAME for validity. */
   if (*name == '\0' || strlen(name) > NAME_MAX) return false;
 
-  lock_acquire(&name_lock);
+  // lock_acquire(&dir->inode->dir_lock);
 
   /* Check that NAME is not in use. */
   if (lookup(dir, name, NULL, NULL)) goto done;
@@ -183,7 +194,7 @@ bool dir_add(struct dir* dir, const char* name, block_sector_t inode_sector) {
   success = inode_write_at(dir->inode, &e, sizeof e, ofs) == sizeof e;
 
 done:
-  lock_release(&name_lock);
+  // lock_release(&dir->inode->dir_lock);
   return success;
 }
 
@@ -199,12 +210,12 @@ bool dir_remove(struct dir* dir, const char* name) {
   ASSERT(dir != NULL);
   ASSERT(name != NULL);
 
-  lock_acquire(&name_lock);
-
   // User shouldn't be able to remove . and ..
   if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
     return false;
   }
+
+  // lock_acquire(&dir->inode->dir_lock);
 
   /* Find directory entry. */
   if (!lookup(dir, name, &e, &ofs)) goto done;
@@ -248,8 +259,8 @@ bool dir_remove(struct dir* dir, const char* name) {
   success = true;
 
 done:
+  // lock_release(&dir->inode->dir_lock);
   inode_close(inode);
-  lock_release(&name_lock);
   return success;
 }
 
@@ -258,15 +269,18 @@ done:
    contains no more entries. */
 bool dir_readdir(struct dir* dir, char name[NAME_MAX + 1]) {
   struct dir_entry e;
-  lock_acquire(&name_lock);
+  // lock_acquire(&dir->inode->dir_lock);
+
   while (inode_read_at(dir->inode, &e, sizeof e, dir->pos) == sizeof e) {
     dir->pos += sizeof e;
     if (e.in_use && strcmp(e.name, ".") != 0 && strcmp(e.name, "..") != 0) {
       strlcpy(name, e.name, NAME_MAX + 1);
-      lock_release(&name_lock);
+      // lock_release(&dir->inode->dir_lock);
+
       return true;
     }
   }
-  lock_release(&name_lock);
+  // lock_release(&dir->inode->dir_lock);
+
   return false;
 }

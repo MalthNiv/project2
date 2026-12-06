@@ -1,0 +1,166 @@
+Make.vars:# -*- makefile -*-
+Make.vars:kernel.bin: DEFINES = -DUSERPROG -DFILESYS
+Make.vars:SIMULATOR = --qemu
+directory.c:#include "filesys/free-map.h"
+directory.c:    dir->inode = inode;
+directory.c:    dir->pos = 0;
+directory.c:  return dir_open(inode_reopen(dir->inode));
+directory.c:    inode_close(dir->inode);
+directory.c:struct inode* dir_get_inode(struct dir* dir) { return dir->inode; }
+directory.c:   if EP is non-null, and sets *OFSP to the byte offset of the
+directory.c:   directory entry if OFSP is non-null.
+directory.c:  for (ofs = 0; inode_read_at(dir->inode, &e, sizeof e, ofs) == sizeof e;
+directory.c:  lock_acquire(&e->entry_lock);
+directory.c:     current end-of-file.
+directory.c:  for (ofs = 0; inode_read_at(dir->inode, &e, sizeof e, ofs) == sizeof e;
+directory.c:  success = inode_write_at(dir->inode, &e, sizeof e, ofs) == sizeof e;
+directory.c:  lock_release(&e->entry_lock);
+directory.c:  if (inode_write_at(dir->inode, &e, sizeof e, ofs) != sizeof e) goto done;
+directory.c:  while (inode_read_at(dir->inode, &e, sizeof e, dir->pos) == sizeof e) {
+directory.c:    dir->pos += sizeof e;
+file.c:    file->inode = inode;
+file.c:    file->pos = 0;
+file.c:    file->deny_write = false;
+file.c:  return file_open(inode_reopen(file->inode));
+file.c:    inode_close(file->inode);
+file.c:struct inode *file_get_inode(struct file *file) { return file->inode; }
+file.c:  off_t bytes_read = inode_read_at(file->inode, buffer, size, file->pos);
+file.c:  file->pos += bytes_read;
+file.c:  return inode_read_at(file->inode, buffer, size, file_ofs);
+file.c:  off_t bytes_written = inode_write_at(file->inode, buffer, size, file->pos);
+file.c:  file->pos += bytes_written;
+file.c:  return inode_write_at(file->inode, buffer, size, file_ofs);
+file.c:  if (!file->deny_write)
+file.c:    file->deny_write = true;
+file.c:    inode_deny_write(file->inode);
+file.c:/* Re-enables write operations on FILE's underlying inode.
+file.c:  if (file->deny_write)
+file.c:    file->deny_write = false;
+file.c:    inode_allow_write(file->inode);
+file.c:  return inode_length(file->inode);
+file.c:  file->pos = new_pos;
+file.c:  return file->pos;
+filesys.c:#include "filesys/free-map.h"
+filesys.c:      name[strlen(name) - 1] == '/')
+filesys.c:  if (name[strlen(name) - 1] == '/')
+filesys.c:  struct dir *old_dir = thread_current()->curr_dir;
+filesys.c:  thread_current()->curr_dir = new_dir;
+filesys.c:  if (path[strlen(path) - 1] == '/' && !inode_is_dir(file_inode))
+filesys.c:      !thread_current()->curr_dir) // start at root directory (absolute path)
+filesys.c:    start = dir_reopen(thread_current()->curr_dir);
+free-map.c:#include "filesys/free-map.h"
+free-map.c:    PANIC("bitmap creation failed--file system device is too large");
+free-map.h:#endif /* filesys/free-map.h */
+fsutil.c:/* Extracts a ustar-format tar archive from the scratch block
+fsutil.c:        PANIC ("bad ustar header in sector %" PRDSNu " (%s)", sector - 1,
+fsutil.c:              size -= chunk_size;
+fsutil.c:     end-of-archive marker. */
+fsutil.c:              BLOCK_SECTOR_SIZE - chunk_size);
+fsutil.c:      size -= chunk_size;
+fsutil.c:  /* Write ustar end-of-archive marker, which is two consecutive
+inode.c:#include "filesys/free-map.h"
+inode.c:/* On-disk inode.
+inode.c:/* In-memory inode. */
+inode.c:  /* Inode-level synchronization */
+inode.c:    start_address = &inode->direct[index];
+inode.c:    start_address = &inode->indirect;
+inode.c:    levels[0] = index - 5;
+inode.c:    index -= 5 + 128;
+inode.c:    start_address = &inode->doubly_indirect;
+inode.c:  if (pos < 0 || pos >= inode->data.length)
+inode.c:  lock_acquire(&inode->inode_lock);
+inode.c:  block_sector_t sector = get_sector(&inode->data, pos / BLOCK_SECTOR_SIZE, false);
+inode.c:  lock_release(&inode->inode_lock);
+inode.c:    disk_inode->length = length;
+inode.c:    disk_inode->magic = INODE_MAGIC;
+inode.c:    disk_inode->is_dir = is_dir;
+inode.c:    if (inode->sector == sector)
+inode.c:      inode->open_cnt++;
+inode.c:  inode->sector = sector;
+inode.c:  inode->open_cnt = 1;
+inode.c:  inode->deny_write_cnt = 0;
+inode.c:  inode->removed = false;
+inode.c:  lock_init(&inode->inode_lock);
+inode.c:  lock_init(&inode->eof_lock);
+inode.c:  lock_init(&inode->dir_lock);
+inode.c:  block_read(fs_device, inode->sector, &inode->data);
+inode.c:  list_push_front(&open_inodes, &inode->elem);
+inode.c:    inode->open_cnt++;
+inode.c:  return inode->sector;
+inode.c:    if (inode->direct[i] != 0)
+inode.c:      free_map_release(inode->direct[i], 1);
+inode.c:  if (inode->indirect != 0)
+inode.c:    block_read(fs_device, inode->indirect, first);
+inode.c:    free_map_release(inode->indirect, 1);
+inode.c:  if (inode->doubly_indirect != 0)
+inode.c:    block_read(fs_device, inode->doubly_indirect, first);
+inode.c:    free_map_release(inode->doubly_indirect, 1);
+inode.c:  if (--inode->open_cnt == 0)
+inode.c:    list_remove(&inode->elem);
+inode.c:    bool removed = inode->removed;
+inode.c:      free_blocks(&inode->data);
+inode.c:      free_map_release(inode->sector, 1);
+inode.c:  inode->removed = true;
+inode.c:    lock_acquire(&inode->inode_lock);
+inode.c:    off_t inode_left = inode->data.length - offset;
+inode.c:      lock_release(&inode->inode_lock);
+inode.c:    block_sector_t sector_idx = get_sector(&inode->data, offset / BLOCK_SECTOR_SIZE, false);
+inode.c:    lock_release(&inode->inode_lock);
+inode.c:    int sector_left = BLOCK_SECTOR_SIZE - sector_ofs;
+inode.c:    size -= chunk_size;
+inode.c:  lock_acquire(&inode->inode_lock);
+inode.c:  if (inode->deny_write_cnt || offset < 0 || size <= 0)
+inode.c:    lock_release(&inode->inode_lock);
+inode.c:  lock_release(&inode->inode_lock);
+inode.c:    lock_acquire(&inode->eof_lock);
+inode.c:      lock_release(&inode->eof_lock);
+inode.c:    lock_acquire(&inode->inode_lock);
+inode.c:    block_sector_t sector_idx = get_sector(&inode->data, offset / BLOCK_SECTOR_SIZE, false);
+inode.c:    lock_release(&inode->inode_lock);
+inode.c:      lock_acquire(&inode->inode_lock);
+inode.c:      sector_idx = get_sector(&inode->data, offset / BLOCK_SECTOR_SIZE, true);
+inode.c:      lock_release(&inode->inode_lock);
+inode.c:    int sector_left = BLOCK_SECTOR_SIZE - sector_ofs;
+inode.c:    size -= chunk_size;
+inode.c:      lock_acquire(&inode->inode_lock);
+inode.c:      inode->data.length = offset;
+inode.c:      lock_release(&inode->inode_lock);
+inode.c:    block_write(fs_device, inode->sector, &inode->data);
+inode.c:    lock_release(&inode->eof_lock);
+inode.c:  lock_acquire(&inode->inode_lock);
+inode.c:  inode->deny_write_cnt++;
+inode.c:  lock_release(&inode->inode_lock);
+inode.c:  ASSERT(inode->deny_write_cnt <= inode->open_cnt);
+inode.c:/* Re-enables writes to INODE.
+inode.c:  ASSERT(inode->deny_write_cnt > 0);
+inode.c:  ASSERT(inode->deny_write_cnt <= inode->open_cnt);
+inode.c:  lock_acquire(&inode->inode_lock);
+inode.c:  inode->deny_write_cnt--;
+inode.c:  lock_release(&inode->inode_lock);
+inode.c:  lock_acquire(&inode->inode_lock);
+inode.c:  off_t len = inode->data.length;
+inode.c:  lock_release(&inode->inode_lock);
+inode.c:  off_t cnt = inode->open_cnt;
+inode.c:  return inode->data.is_dir;
+build/Makefile:# -*- makefile -*-
+build/Makefile:kernel.bin: CPPFLAGS += -I$(SRCDIR)/lib/kernel
+build/Makefile:threads_SRC += threads/intr-stubs.S	# Interrupt stubs.
+build/Makefile:devices_SRC += devices/rtc.c		# Real-time clock.
+build/Makefile:lib_SRC += lib/random.c			# Pseudo-random numbers.
+build/Makefile:lib_SRC += lib/arithmetic.c		# 64-bit arithmetic for GCC.
+build/Makefile:# Kernel-specific library code.
+build/Makefile:lib/kernel_SRC += lib/kernel/list.c	# Doubly-linked lists.
+build/Makefile:filesys_SRC += filesys/free-map.c	# Free sector bitmap.
+build/Makefile:threads/kernel.lds.s: CPPFLAGS += -P
+build/Makefile:	$(LD) -T $< -o $@ $(OBJECTS)
+build/Makefile:	$(OBJCOPY) -R .note -R .comment -S $< $@
+build/Makefile:	$(CC) -c $< -o $@ $(ASFLAGS) $(CPPFLAGS) $(DEFINES)
+build/Makefile:	$(LD) -N -e 0 -Ttext 0x7c00 --oformat binary -o $@ $<
+build/Makefile:	rm -f $(OBJECTS) $(DEPENDS) 
+build/Makefile:	rm -f threads/loader.o threads/kernel.lds.s threads/loader.d
+build/Makefile:	rm -f kernel.bin.tmp
+build/Makefile:	rm -f kernel.o kernel.lds.s
+build/Makefile:	rm -f kernel.bin loader.bin
+build/Makefile:	rm -f bochsout.txt bochsrc.txt
+build/Makefile:	rm -f results grade
+build/Makefile:-include $(DEPENDS)

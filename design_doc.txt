@@ -1,30 +1,39 @@
-                     +--------------------------+
-                     |           CS 439         |
-                     | PROJECT 2: USER PROGRAMS |
-                     |      DESIGN DOCUMENT     |
-                     +--------------------------+
+                   +-------------------------+
+                    |           CS 439        |
+                    | PROJECT 4: FILE SYSTEMS |
+                    |      DESIGN DOCUMENT    |
+                    +-------------------------+
 
 
-For this design document, please *each* submit the header, but you do not need
-to fill out the questions.  We will cover all questions (in content, if not in
-form) in the interview.
+The questions in this design document should reflect the design of the code you
+wrote for the project.   Your grade will reflect both the quality of your
+answer in this document and the quality of the design implementation in your
+code.  If there is a portion of the project that you have not implemented, you
+cannot receive credit for related questions. For those questions, no response
+is necessary beyond indicating that you did not implement that portion.
 
-When you have completed the header, submit it to the Canvas assignment
-Project 2 Design and Documentation.  ***Your submission must be a text file and
-each line must not extend past 80 characters.  (Note that rtf files are NOT text
-files.)
+For each question, you should include both the name of the file(s), function 
+name(s), and the line numbers where the relevant code may be found.
 
----- GROUP ----
 
->> Fill the names, UT EIDs, CS logins, email addresses, and unique numbers
->> of your group members.  Also fill in each person's ranking on the 
->> partner evaluation scale, as determined by you.
+These design documents will be completed and submitted as a group.  Please use 
+this document as a guide for design and discuss the questions and their 
+potential answers prior to beginning implementation.
 
-Name: Niva Malthankar
-EID: nmm3324
-CS login: nivam@cs.utexas.edu
-Email: nmm3324@my.utexas.edu
-Unique Number: 55265
+
+When you have completed your design document, submit it to the Canvas 
+assignment Project 4 Design and Documentation.   
+
+
+***Your submission must be a text file and each line must not extend past 80 
+characters.  In addition, your submission must contain all of the original 
+material and not exceed 18,000 characters.  The character count will be 
+measured using the Linux command wc.  (Note that rtf files are NOT text files.)
+
+
+---- Team Information  ----
+
+>> Fill your names, UT EIDs, CS logins, email addresses, and unique numbers:
 
 Name: Swathi Saradha Karthikeyan
 EID: sk64665
@@ -32,20 +41,25 @@ CS login: sk64665@cs.utexas.edu
 Email:sk64665@my.utexas.edu
 Unique Number: 55260
 
+Name: Niva Malthankar
+EID: nmm3324
+CS login: nivam@cs.utexas.edu
+Email: nmm3324@my.utexas.edu
+Unique Number: 55265
+
 Name: Annika Shivam
 EID: aes5956
 CS login: annika21@cs.utexas.edu
 Email: aes5956@my.utexas.edu
 Unique Number: 55260
 
-Slip Days Used: 0
-
+Slip days used on this project: 1
 
 ---- PRELIMINARIES ----
 
 
->> If you have any preliminary comments on your submission, notes for the
->> TAs, or extra credit, please give them here.
+>> If you have any preliminary comments on your submission or notes for the
+>> TAs, give them here.
 >>
 
 
@@ -56,12 +70,11 @@ Slip Days Used: 0
 
 
 >> Please paste a link to your GitLab repo below.
->> https://gitlab-fall26.cs.utexas.edu/annika21/cs439-project2
+>> 
 
 
-
-                           ARGUMENT PASSING
-                           ================
+                     INDEXED AND EXTENSIBLE FILES
+                     ============================
 
 
 ---- DATA STRUCTURES ----
@@ -69,342 +82,183 @@ Slip Days Used: 0
 
 >> A1: Copy here the declaration of each new or changed `struct' or
 >> `struct' member, global or static variable, `typedef', â€˜#defineâ€™, or
->> enumeration that was necessary to implement argument passing.  
->> Identify the purpose of each in 25 words or less.
+>> enumeration that was necessary for your indexed and extensible file
+>> implementation.  Identify the purpose of each in 25 words or less.
+>>
+struct inode_disk
+{
+  off_t length;   /* File size in bytes. */
+  unsigned magic; /* Magic number. */
+
+  block_sector_t direct[5];  
+  block_sector_t indirect;
+  block_sector_t doubly_indirect;
+
+  uint32_t unused[118]; /* Not used. */
+  bool is_dir;
+};
+
+block_sector_t direct[5]: Sector numbers of the first 5 data blocks (0 means none allocated)
+ block_sector_t indirect: Sector of an index block holding 128 more data block pointers
+ block_sector_t doubly_indirect: Sector of an index block of 128 index blocks pointing to 128 more pointers
+ uint32_t unused[118]: Padding so the struct inode_disk is still 512 bytes, one whole sector
+bool is_dir: Indicates whether the inode belongs to a disk or file
+
+struct inode
+{
+  struct list_elem elem;  /* Element in inode list. */
+  block_sector_t sector;  /* Sector number of disk location. */
+  int open_cnt;           /* Number of openers. */
+  bool removed;           /* True if deleted, false otherwise. */
+  int deny_write_cnt;     /* 0: writes ok, >0: deny writes. */
+  struct inode_disk data; /* Inode content. */
+
+  /* Inode-level synchronization */
+  struct lock inode_lock;
+  struct lock eof_lock;
+  struct lock dir_lock;
+};
+
+struct lock inode_lock: Used to help protect the inode’s in-memory data and metadata while it's being read or changed
+struct lock eof_lock: This is held by a write that extends the file, so only one process will grow the file at a time
+struct lock dir_lock: Used to synchronize access directories
+
+struct lock inode_list_lock; 
+This will protect the open_inodes list, open_cnt, and removed (anything that affects whether an inode is considered open or closed)
+
+static struct lock free_map_lock;
+This will protect the free-map bitmap so no two threads get the same free sector 
+
+>> A2: What is the maximum size of a file supported by your inode
+>> structure?  Show your work.
 >>
 
-In process.h:
+Direct -> 5 sectors
+Indirect -> 128 sectors
+Double indirect -> 128*128 sectors 
 
-/* Global struct: Parsed array of arguments to be passed between process_execute
-* and setup_stack. */
-typedef struct Command {
-struct status_of_child *child_status;
-char* fn_copy;
-char* file_name;
-char* parsed_array[MAX_ARGS_PER_COMMAND + 1];
-int counter;
-} Command;
+Total = 16,517 sectors 
 
-We created this (similar to project 0) for parsing the command input.
+16,517 sectors * 512 bytes/sector = 8,456,704 bytes = 8.06 MB
 
-child_status: This holds our version of the PCB (that sticks around) so once the thread is created, 
-its my_status field can be updated. This is technically a use case for system calls and 
-child/parent processes, but we include it in Command because it is needed in start_process() 
-when the process is created.
-*fn_copy: This stores a pointer to the palloc-ed page in process_execute. We store this in case we 
-need to free this page if loading the executable fails (process.c, line 129).
-*file_name: The name of the file.
-*parsed_array: An array with all of the arguments parsed from the command line passed to 
-process_execute().
-counter: The number of arguments in parsed_array.
+---- SYNCHRONIZATION ----
 
-#define MAX_ARGS_PER_COMMAND 256
-
-This was a macro we defined as 256 to have a cap on the number of separate arguments. We chose 256 
-because this was the same macro given in project 0, where we also parsed command line arguments.
-
-
----- ALGORITHMS ----
-
-
->> A2: Briefly describe how you implemented argument parsing.  How do
->> you arrange for the elements of argv[] to be in the right order?
->> How do you avoid overflowing the stack page?  Is it enough to limit
->> the size of the incoming commandline?  Why or why not?
+>> A3: Explain how your code avoids a race if two processes attempt to
+>> extend a file at the same time.
 >>
 
-For argument parsing, in process_execute(), we copy the command line into a fresh page (fn_copy), 
-split it using strtok_r on spaces, store a pointer to the token in the parsed_array, and use a 
-counter variable track the number of arguments (stopping at MAX_ARGS_PER_COMMAND). Since strtok_r 
-skips multiple spaces, the first token would be the executable name, and if the counter is 0, it 
-returns TID_ERROR. 
+The code avoids a race if two processes attempt to extend a file at the same time, as a write that tries to go past end-of-file must hold the inode’s eof_lock. The inode_write_at() method will check the offset + size against the length and will acquire the eof_lock lock and check again to make sure no write has already grown the file. It will keep the lock until it's done updating the length and inode’s write back. Another process that tries to extend the file will block on the lock. After getting the lock, it will check the length again and see the new length and new data. The inode_lock is held while a block pointer is looked/added and free_map_allocates holds the free_map_lock so two files will never get the same sectors.
 
-To arrange the elements for argv[] to be in the right order, we copy the strings onto the stack 
-from the last argument to the first, and overwrite the parsed_array[i] with the new string’s stack 
-address. After doing the word_alignment padding, we push the parsed_array [counter] and the 
-parsed_array[counter-1] down to parsed_array[0]. Because the stack does grow downward, the argv[0] 
-ends up at the lowest address, and later arguments are at higher addresses.
+>> A4: Suppose processes A and B both have file F open, both
+>> positioned at end-of-file.  If A reads and B writes F at the same
+>> time, A may read all, part, or none of what B writes.  However, A
+>> may not read data other than what B writes, e.g. if B writes
+>> nonzero data, A is not allowed to see all zeros.  Explain how your
+>> code avoids this race.
+>>
 
-Lastly, we push the argv’s address, argc, and a return address of 0. To avoid overflow, before 
-pushing anything in, we make sure to get_total_size () which will compute the bytes needed 
-(for each argument: strlen + 1 for the string and +4 for the argv pointer, +16 for more bytes for 
-argv[argc], argv, argc, and the return address (all 4 bytes each). If that plus the alignment 
-padding is larger than PGSIZE, we return false in setup_stack, and the load fails.
+The code avoids this race as, in inode_write_at(), each chunk of data is written to the disk first and only then is inode->data.length extended under the inode_lock. So the reader for process A at the inode_read_at() will return 0 for an offset at or past the length and for each chunk that it does read, the length and the blocks’ sectors are under the inode_lock and never copied past the length. So before process B does extend the length, A sees none of B’s data and after it, the data will already be on the disk. A can never see bytes that were not written by B. Additionally, the new blocks are zeroed by our alloc_sector_zeroed() before their pointer is stored, making sure that A will never see the leftover data from old files.
 
-Finally, limiting the command line is not enough, as our copy is at most one page, but each 
-argument costs a 4-byte pointer plus all the padding and a fixed 16 bytes. So checking the 
-total size, not just the length, is important. 
+>> A5: Explain how your synchronization design provides "fairness".
+>> File access is "fair" if readers cannot indefinitely block writers
+>> or vice versa.  That is, one or many processes reading from a file
+>> cannot forever prevent another process from writing to the file, and
+>> one or many processes writing to a file cannot forever prevent
+>> another process from reading the file.
+>>
+
+Our synchronization design provides fairness by making sure that a reader never takes an eof_lock, which only the extending writers do, so a reader cannot stop a writer from extending the file. Both the readers and the writers hold the inode_lock for a short time (reading the length, looking up one sector/increasing the length) and never while actually doing the disk read or write of the data itself. Therefore, no reader can hold a lock that will keep a write out for long, and no write will keep readers out for more than a step, and they will be woken up depending on who waited first. Also, the locks are per-inode, meaning multiple files and directories can be accessed/updated simultaneously, but only processes that are trying to access the same file will wait on each other for short critical sections.
+
 
 ---- RATIONALE ----
 
->> A3: Why does Pintos implement strtok_r() but not strtok()?
+>> A6: Is your file layout a multilevel indexed structure?  If so, why
+>> did you choose this particular combination of direct, indirect, and
+>> doubly indirect blocks?  If not, why did you choose an alternative
+>> file structure, and what advantages and disadvantages does your
+>> structure compared to a multilevel index?
+>> In your explanation, include at least two reasons to support your 
+>> choices.
 >>
 
-strtok_r() helps with keeping each caller's state safe. If two threads were to parse at the same 
-time, and one gets preempted mid-parse, they end up overwriting each other’s position. However, 
-with strok_r() it tracks/keeps the position in a caller-given save_ptr, so each caller has its 
-state saved properly even when many threads run concurrently or if threads get context switched. 
-
->> A4: In Pintos, the kernel separates commands into an executable name
->> and arguments.  In Unix-like systems, the shell does this
->> separation.  Identify at least two advantages of the Unix approach.
->>
-
-One of the advantages is that if there is/are bugs while parsing, the shell would only crash, and 
-not the whole OS. During a kernel panic, there is nothing to catch it, so normal execution 
-completely freezes. If the shell has to crash, since it is a process, the kernel will take care 
-of whatever exception was raised. Other processes continue as normal. 
-
-Another advantage is that bad input can be rejected before a system call is even made. This 
-eliminates the time that would be needed for an unnecessary trap and RTI/E. 
-
-
-                             SYSTEM CALLS
-                             ============
+Yes, it is a multilevel indexed structure. It has 5 direct, 1 indirect, and 1 doubly indirect pointer in each inode, which is looked up by our get_sector() function, which will pick the level from the block index and walk that many levels for the pointers. For small files (up to 2560 bytes) we have 5 direct indices so access can be fast and not require extra disk reads. For 64KB, we have one extra index block read and 2 for files greater than 64KB.
+Additionally, it's also simple management of code as get_sector() looks up the blocks (created = false) and allocates them (created = true), and free_blocks() frees the same structure when a file is removed. 
+                            SUBDIRECTORIES
+                            ==============
 
 
 ---- DATA STRUCTURES ----
 
+
 >> B1: Copy here the declaration of each new or changed `struct' or
 >> `struct' member, global or static variable, `typedef', â€˜#defineâ€™, or
->> enumeration.  Identify the purpose of each in 25 words or less.
+>> enumeration that was necessary for your subdirectory 
+>> implementation.  Identify the purpose of each in 25 words or less.
 >>
 
-In syscall.c:
- 
-struct lock lock_file;
-
-This is the one global lock around every file system call. 
-
-In process.h: 
-
-struct status_of_child
+struct file_descriptor
 {
-    tid_t tid;
-    int exit_status;
-    struct semaphore parent;
-    int count;
-    struct lock lock_count;
-    struct list_elem elem;
-
-
-    struct semaphore loaded;
-    bool load;
+    int fd;
+    bool is_dir;
+    struct file *file;
+    struct dir *dir;
 };
 
-tid_t tid: The child’s tid value so the correct child can be found in wait() and process_wait().
-int exit_status: The child’s exit code. We initialize it to -1, so a kernel-killed child will 
-have -1. When a process/thread exits, we also update this variable.
-semaphore parent: The parent waits for the child to be done through a sema_down() in 
-process_wait(). The child will wake it up in process_exit() using sema_up().
-int count: Used to track when a struct status_of_child of a thread needs to be freed. 
-lock lock_count: Since both the parent and a child can access the variable count, we need to 
-prevent race conditions.
-list_elem elem: A list element to be able to put this struct on a thread’s children_held list.
-semaphore loaded: Used to block a thread in process_execute() while its child loads an executable.
-bool load: A boolean that stores true if child load() succeeded. This is read by the parent after 
-the child calls sema_up() in start_process().
-
-In thread.h:
-
-struct thread {
- /* some other code . . . */
-
-
- int open_spot; 
- int open_end;
- struct file* fd_table[128]; 
- struct file* running_file;
-
-
- /* some other code . . . */
-
-
- struct list children_held;
- struct status_of_child *my_status;
-
-
- /* some other code . . . */
+struct file_descriptor: Data structure to encompass both a file or directory since the user can open either and both need support in the file descriptor table.
+ 
+struct inode
+{
+  /* other code */
+  struct lock dir_lock;
 };
 
-int open_spot: Keeps track of the next open spot in the fd_table to allocate a file descriptor. 
-This may not be the next spot in the array, this might be a slot that opened up because a file 
-closed.
-int open_end: Keeps track of the highest open spot in the fd_table.
-struct file* fd_table[]: The table of file descriptors per process.
-struct file* running_file: The file/executable this process/thread is running.
-list children_held: Tracks this process’s children. 
-status_of_child* my_status: This is the process’s own status and will be shared with the parent 
-when this process was created. It starts at NULL for the initial process.
+struct lock dir_lock: Every inode has a lock so inodes that belong to a directory have synchronized access to the directory itself and the files in it.
 
+struct thread
+{
+  /* other code */
+  struct file_descriptor *fd_table[128]; // changed from Project 2
+  struct dir *curr_dir;
+};
 
->> B2: Describe how file descriptors are associated with open files.
->> Are file descriptors unique within the entire OS or just within a
->> single process?
->>
-
-File descriptors are integers which represent certain files which the process has access to. 
-Each process has a file descriptor table which relates each integer descriptor to a pointer to 
-the file itself ( fd N is stored in the fd_table[N-2]). These are unique only within a single 
-process. The file descriptors 0 (standard input) and 1 (standard output) are reserved in every 
-process and have no slot in fd_table, therefore the read() on fd 0 reads from the keyboard, and 
-the write() on fd 1 writes to the console. 
-
-We could make these two fds (0 and 1) mean something different per process if we wanted to, but 
-the convention is for these to refer to stdin and stdout.
-
+struct dir *curr_dir: Every thread has a field for its current working directory that is updated in filesys_chdir() and start_process().
 
 ---- ALGORITHMS ----
 
->> B3: Describe your code for accessing user data in the
->> kernel.
-
-User data is accessed in the kernel with the use of pointers and values passed as arguments to 
-system calls. Several system calls receive char pointers (exec, create, remove, open), other 
-receive int file descriptors (filesize, read, write, seek, tell, close), read() and write() 
-both have a void* buffer to read from and write to files, and all system calls receive a number 
-to identify the call. These arguments are present on the user stack, which f->esp points to. 
-Every argument pushed onto the kernel stack struct intr_frame *f is verified before being 
-dereferenced to ensure that the kernel is not trying to access data at invalid addresses. This 
-verification process is discussed more in detail in B5.
-
->> B4: Suppose a system call causes a full page (4,096 bytes) of data
->> to be copied from user space into the kernel.  Based on your code, 
->> what is the least and the greatest possible number of inspections of 
->> the page table (e.g. calls to pagedir_get_page()) that might result?  
->> What about for a system call that only copies 2 bytes of data?  Is there 
->> room for improvement in these numbers, and how much?
+>> B2: Describe your code for traversing a user-specified path.  How
+>> do traversals of absolute and relative paths differ?
 >>
 
-For accessing user memory, we chose the first approach of verifying an address is mapped before 
-dereferencing it, so pagedir_get_page() is called on every byte of data to ensure that it is 
-mapped before working with it (ex. Syscall.c, line 347 - 350). In the case that a full page is 
-copied into the kernel, our implementation will walk the entire page and make every byte be 
-mapped, so the pagedir_get_page() will be called 4,096 times assuming that every byte is indeed 
-mapped. At a minimum, one pagedir_get_page() will be made to check the first byte and if that is 
-an invalid address, the process will exit with -1. Again, with 2 bytes of data, the call will be 
-made twice to check each byte contingent that the process does not exit earlier. A major 
-optimization that can be made is dealing with the unmapped situation in the page_fault() method 
-itself. This could reduce the number of calls to just one for the invalid address which causes 
-the page_fault(), instead of having to pre-check every address beforehand. This approach is 
-substantially harder to implement, and so we opted for the first approach for this project.
-
->> B5: Any access to user program memory at a user-specified address
->> can fail due to a bad pointer value.  Such accesses must cause the
->> process to be terminated.  System calls are fraught with such
->> accesses, e.g. a "write" system call requires reading the system
->> call number from the user stack, then each of the call's three
->> arguments, then an arbitrary amount of user memory, and any of
->> these can fail at any point.  This poses a design and
->> error-handling problem: how do you best avoid obscuring the primary
->> function of code in a morass of error-handling?  Furthermore, when
->> an error is detected, how do you ensure that all temporarily
->> allocated resources (locks, buffers, etc.) are freed?  In a few
->> sentences, describe the strategy or strategies you adopted for
->> managing these issues.  Give an example.
->>
-
-There is an all-encompassing method check_addr() (syscall.c, line 90) that deals with verifying 
-the validity of pointers and file descriptors. A bad pointer or a bad file descriptor both will 
-terminate the process through the bad_exit() call with -1. Throughout the code, before 
-dereferencing a pointer and saving the contents in a local variable, we call check_addr() on it. 
-For example, we can simply look at the top of syscall_handler() (line 41) to see this pattern. 
-f->esp is passed in to be checked (line 43), and if this is an invalid address, the process will 
-exit with -1 (line 107). If it is a valid address, it will be dereferenced to access the system 
-call number (line 44). As for freeing memory, we do not malloc() any memory in syscall.c, but for 
-any memory allocated in process.c, the structs are freed right after an error has been detected 
-(ex. process.c, line 67, 96). In process.c, if TID_ERROR is detected, current_command and 
-status are freed (line 96).  With locks, we make sure that the functions in the critical section 
-will return to the caller so a lock_acquire() is always paired with a subsequent lock_release(). 
-Explicit examples of this are throughout syscall.c in system calls like create(), remove(), 
-open(), etc. where lock_file is acquired, the function from file.c is invoked, and then lock_file 
-is released. All functions from file.c will return, and so we will always lock_release().  
+We have two main functions in filesys.c for traversing a user-specified path: get_final_file() and get_parent_dir(). get_parent_dir(), which returns the second-to-last element of the path (the parent directory) and then copies the last element (the name) into the passed in char[], is the main logic since get_final_file() just reuses it. In get_parent_dir(), we first open either the root directory or the current thread’s working directory depending on whether the path starts with “/”. Then, we parse through the path using the strtok_r() logic from previous projects (i.e. process_execute()) and open each directory until we hit the second-to-last element. Then, as long as the current value in temp is a valid file/directory name, we return that and the parent directory we ended on. In get_final_file(), we just search for an entry with that name in the parent directory and return the actual inode for that object (either a file or directory, depending on if there’s a trailing slash in the path).
+We split them into two functions so get_final_file() could be used for functions like filesys_open(), filesys_chdir(), and handle_open() (in syscall.c), which only needed the last element of the path. On the other hand, get_parent_dir() was used in filesys_remove(), filesys_mkdir(), filesys_create(), where we need access to the parent directory since we’re either creating or removing the last element.
 
 ---- SYNCHRONIZATION ----
 
-
->> B6: Briefly describe your implementation of the “wait” system call
->> and how it interacts with process termination.
+>> B3: How do you prevent races on directory entries?  For example,
+>> only one of two simultaneous attempts to remove a single file
+>> should succeed, as should only one of two simultaneous attempts to
+>> create a file with the same name, and so on.
 >>
 
-The wait system call goes through the function handle_wait() in syscall.c, line 166. We get the 
-pid of the process we want to wait for through using esp, the stack pointer. We then set the 
-return value on the stack to be the result of process_wait().
+We have an inode_lock for every inode, so if two processes attempt to remove a single file and access the metadata of that inode, only one will be able to get access to the inode to update it. Also, there is a per-inode dir_lock that is used to synchronize access to directories shared between multiple processes. When iterating through a directory and its entries, the whole process and any further updates to the directory and its contents are placed under dir_lock so only one process at a time can create or remove a file from a directory, for example. This dir_lock is only used when the inode belongs to a directory and is not used for general inode updates.
 
-Inside process_wait (which is called with the pid we just found), we loop through the current 
-(parent) thread’s list of children. We find which child matches our pid, remove it from the 
-parent’s list so a second wait will return -1 and block until it's finished. When the child is 
-finished, it will call process_exit(), which frees its resources and wakes the parent. We get the 
-exit status, and update the count to check whether the child process needs to be freed/ended. If 
-we never find the child process, we return -1.
-
->> B7: Consider parent process P with child process C.  Explain how
->> how your code ensures synchronization and avoids race conditions
->> in each of the following cases:
->> a) when P calls wait(C) before C exits?  
->> b) when P calls wait(C) after C exits?  
->> c) when P terminates without waiting before C exits?  
->> d) when P terminates without waiting after C exits?  
->> e) Are there any special cases?
+>> B4: Does your implementation allow a directory to be removed if it
+>> is open by a process or if it is in use as a process's current
+>> working directory?  If so, what happens to that process's future
+>> file system operations?  If that’s not allowed, how do you
+>> prevent it?
 >>
 
-a) We have a separate status_of_child struct which will store the necessary values the parent 
-process needs to continue operation after the child exits and returns the exit status. Since the 
-parent is blocked, there is no race condition of it trying to access the exit status while the 
-child is updating it. 
-
-b) When the parent calls sema_down() in process_wait, it will not block because the child has 
-already updated the semaphore value with sema_up() in process_exit. Then, it gets the child’s 
-exit status and frees the child’s PCB. 
-
-c) We keep a count variable that starts at 2. The parent decrements it when it exits, the child 
-also decrements it when it exits. That’s how we know to free our PCB: only when both processes are 
-done with it. We have a lock to protect this count variable. An orphaned child would typically be 
-assigned to the init process, but this does not happen in Pintos, so we just update the PCB with 
-the child’s return value and then free it, since there is no process to catch that value.
-
-d) Since the child has already exited and also decremented the count to be 1, its status_of_child 
-is still on the parent’s children_held list. Therefore, when the parent exits, its process_exit 
-removes it from the list and decrements the count to 0, freeing the child’s PCB. 
-
-e) One special case that could exist is that our PCB gets freed after the child exits but before 
-the parent reaps the exit status. We avoid this issue through the use of count and lock variables 
-to make sure we only free once we are done with the data.
-
->> B8: The “exec” system call returns -1 if loading the new executable
->> fails, so it cannot return before the new executable has completed
->> loading.  How does your code ensure this?  How is the load
->> success/failure status passed back to the thread that calls “exec”?
->>
-
-The exec system call goes to handle_exec() in syscall.c, which calls process_execute() in 
-process.c after doing some parsing. We create a new thread in process_execute() for it to load 
-the new executable and block until it is finished. This way, we do not return before the new 
-executable finishes loading. Then, we return TID_ERROR or the tid of the process given 
-failure/success from process_execute(). We then store this value in the eax field of our stack, 
-which is used for storing the return value.
-
-For parent/child relationships, we also have a semaphore in our PCB to block until a child 
-process is loaded, and a boolean that indicates if it has been loaded or not. This also happens 
-in process_execute() at line 83.
+No, if a directory is open, it cannot be removed. In dir_remove() in directory.c, if the inode belongs to a directory, we check whether its open count is greater than 1 using get_open_cnt(). If it is, we close the inode, release the dir_lock for that inode, and then return false without removing the directory. If the directory is a process’s current working directory, that will be reflected in open_cnt for that inode, so it doesn’t need to be handled separately. The directory can only be removed if it’s not open and only includes “.” and “..”.
 
 ---- RATIONALE ----
 
->> B9: What advantages or disadvantages can you see to your design
->> for file descriptors?
+>> B5: What type of variable/structure did you use to represent the 
+>> current directory of a process?   Why did you choose this 
+>> representation?  Give at least two reasons.
 >>
 
-We have a per-process file table. The advantage of this is that it is quick and easy to access 
-and update for each process. The disadvantage is that this requires extra coordination across 
-processes. A global file table does this more easily by keeping track of how many processes are 
-trying to access the same file. Its downside (which becomes an advantage of our design) is that 
-processes can interfere with other processes offsets or file descriptors.
-
->> B10: The default tid_t to pid_t mapping is the identity mapping.
->> If you changed it, what advantages are there to your approach?
->>
-
-We did not change it because we felt it would be easiest to continue with the default mapping.
+The current working directory of process is a struct dir* field in the thread struct. We chose this implementation because it was simple and allowed us to maintain a separate working directory for every process. Accessing a thread’s fields is possible from almost every file in the system, making it easy to access the curr_dir regardless of where in the codebase we needed it. Also, by storing it as a struct dir* in the thread itself, it was simple to keep each process’s current working isolated because even if processes has the same current working directory, they would have distinct struct dir* just with the same underlying inode. For example, when creating a child process, all we have to do is reopen the parent’s current working directory and set that as the child’s current working directory.
 
 
                            SURVEY QUESTIONS
@@ -412,7 +266,7 @@ We did not change it because we felt it would be easiest to continue with the de
 
 
 Answering these questions is optional, but it will help us improve the
-course in future semesters.  Feel free to tell us anything you
+course in future quarters.  Feel free to tell us anything you
 want--these questions are just to spur your thoughts.  You may also
 choose to respond anonymously in the course evaluations at the end of
 the semester.
@@ -422,31 +276,26 @@ the semester.
 >> in it, too easy or too hard?  Did it take too long or too little time?
 >>
 
-This assignment was not conceptually hard per se. It took a little too long to find all of the 
-syntax and right functions. This experience is good to learn how to work in a large codebase, but 
-since we are supposed to be using this to help us master concepts as well, this takes a lot of 
-time away from understanding the material.
 
 
 >> Did you find that working on a particular part of the assignment gave
->> you greater insight into some aspect of OS design?
+>> you have greater insight into some aspect of OS design?
 >>
 
-Only a little bit as to the structure of the stack. It was cool to implement the system calls, 
-but most of our time was figuring out the syntax of how things were passed in. It was a good 
-experience, but it didn’t quite seem to reinforce what we were learning in class.
 
 >> Is there some particular fact or hint we should give students in
->> future semesters to help them solve the problems?  Conversely, did you
+>> future quarters to help them solve the problems?  Conversely, did you
 >> find any of our guidance to be misleading?
 >>
 
-A reminder to check if work is already done for you (ex: inode w/ keeping track of the number of 
-open file descriptors)
 
 >> Do you have any suggestions for the TAs to more effectively assist
->> students, either for future semesters or the remaining projects?
+>> students in future quarters?
 >>
+
 
 >> Any other comments?
 >>
+
+
+

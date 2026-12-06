@@ -128,12 +128,12 @@ struct file *filesys_open(const char *name)
     return NULL;
   }
 
-  // restricting this function to only opening files since it only return files
-  // if (inode_is_dir(inode))
-  // {
-  //   inode_close(inode);
-  //   return NULL;
-  // }
+  // Restricting this function to only opening files since it only return files
+  if (inode_is_dir(inode))
+  {
+    inode_close(inode);
+    return NULL;
+  }
 
   struct file *file = file_open(inode);
   return file;
@@ -252,29 +252,12 @@ bool filesys_mkdir(const char *name)
     return false;
   }
 
-  // Directory of this name shouldn't already exist
-  struct inode *exists = NULL;
-
-  if (dir_lookup(dir, filename, &exists))
-  {
-    inode_close(exists);
-    dir_close(dir);
-    return false;
-  }
-
   // Allocate an inode for the directory
   if (!free_map_allocate(1, &inode_sector))
   {
     dir_close(dir);
     return false;
   }
-
-  // if (!inode_create(inode_sector, 0, true))
-  // {
-  //   free_map_release(inode_sector, 1);
-  //   dir_close(dir);
-  //   return false;
-  // }
 
   // Create and add the directory
   block_sector_t parent = inode_get_inumber(dir_get_inode(dir));

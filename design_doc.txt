@@ -121,7 +121,7 @@ struct inode
 
 struct lock inode_lock: Used to help protect the inode’s in-memory data and metadata while it's being read or changed
 struct lock eof_lock: This is held by a write that extends the file, so only one process will grow the file at a time
-struct lock dir_lock: Used to synchronize access directories
+struct lock dir_lock: Used to synchronize access to directories
 
 struct lock inode_list_lock; 
 This will protect the open_inodes list, open_cnt, and removed (anything that affects whether an inode is considered open or closed)
@@ -167,7 +167,7 @@ The code avoids this race as, in inode_write_at(), each chunk of data is written
 >> another process from reading the file.
 >>
 
-Our synchronization design provides fairness by making sure that a reader never takes an eof_lock, which only the extending writers do, so a reader cannot stop a writer from extending the file. Both the readers and the writers hold the inode_lock for a short time (reading the length, looking up one sector/increasing the length) and never while actually doing the disk read or write of the data itself. Therefore, no reader can hold a lock that will keep a write out for long, and no write will keep readers out for more than a step, and they will be woken up depending on who waited first. Also, the locks are per-inode, meaning multiple files and directories can be accessed/updated simultaneously, but only processes that are trying to access the same file will wait on each other for short critical sections.
+Our synchronization design provides fairness by making sure that a reader never takes an eof_lock, which only the extending writers do, so a reader cannot stop a writer from extending the file. Both the readers and the writers hold the inode_lock for a short time (reading the length, looking up one sector/increasing the length) or a single partial sector read-modify-write. It is never held across a whole multisector read/write. Therefore, no reader can hold a lock that will keep a write out for long, and no write will keep readers out for more than a step, and they will be woken up depending on who waited first. Also, the locks are per-inode, meaning multiple files and directories can be accessed/updated simultaneously, but only processes that are trying to access the same file will wait on each other for short critical sections.
 
 
 ---- RATIONALE ----
@@ -181,7 +181,7 @@ Our synchronization design provides fairness by making sure that a reader never 
 >> choices.
 >>
 
-Yes, it is a multilevel indexed structure. It has 5 direct, 1 indirect, and 1 doubly indirect pointer in each inode, which is looked up by our get_sector() function, which will pick the level from the block index and walk that many levels for the pointers. For small files (up to 2560 bytes) we have 5 direct indices so access can be fast and not require extra disk reads. For 64KB, we have one extra index block read and 2 for files greater than 64KB.
+Yes, it is a multilevel indexed structure. It has 5 direct, 1 indirect, and 1 doubly indirect pointer in each inode, which is looked up by our get_sector() function, which will pick the level from the block index and walk that many levels for the pointers. For small files (up to 2560 bytes) we have 5 direct indices so access can be fast and not require extra disk reads. Files up to 68096 bytes will require an extra index block read, and larger files need 2. Since direct and indirect alone only reach 68096 bytes, we added a doubly indirect block which will raise it to 8.06MB enough for the 8MB disk.
 Additionally, it's also simple management of code as get_sector() looks up the blocks (created = false) and allocates them (created = true), and free_blocks() frees the same structure when a file is removed. 
                             SUBDIRECTORIES
                             ==============
@@ -212,7 +212,7 @@ struct inode
   struct lock dir_lock;
 };
 
-struct lock dir_lock: Every inode has a lock so inodes that belong to a directory have synchronized access to the directory itself and the files in it.
+struct lock dir_lock: Every inode has a lock so inodes that belong to a directory have synchronized access to the directory itself.
 
 struct thread
 {
@@ -229,7 +229,7 @@ struct dir *curr_dir: Every thread has a field for its current working directory
 >> do traversals of absolute and relative paths differ?
 >>
 
-We have two main functions in filesys.c for traversing a user-specified path: get_final_file() and get_parent_dir(). get_parent_dir(), which returns the second-to-last element of the path (the parent directory) and then copies the last element (the name) into the passed in char[], is the main logic since get_final_file() just reuses it. In get_parent_dir(), we first open either the root directory or the current thread’s working directory depending on whether the path starts with “/”. Then, we parse through the path using the strtok_r() logic from previous projects (i.e. process_execute()) and open each directory until we hit the second-to-last element. Then, as long as the current value in temp is a valid file/directory name, we return that and the parent directory we ended on. In get_final_file(), we just search for an entry with that name in the parent directory and return the actual inode for that object (either a file or directory, depending on if there’s a trailing slash in the path).
+We have two main functions in filesys.c for traversing a user-specified path: get_final_file() and get_parent_dir(). get_parent_dir(), which returns the second-to-last element of the path (the parent directory) and then copies the last element (the name) into the passed in char[], is the main logic since get_final_file() just reuses it. In get_parent_dir(), we first open either the root directory if that starts with “/” or the thread doesn’t have cwd yet, otherwise the current thread’s working directory. Then, we parse through the path using the strtok_r() logic from previous projects (i.e. process_execute()) and open each directory until we hit the second-to-last element. Then, as long as the current value in temp is a valid file/directory name, we return that and the parent directory we ended on. In get_final_file(), we just search for an entry with that name in the parent directory and return the actual inode for that object (if path ends in ‘/’, the result must be a directory or we return NULL).
 We split them into two functions so get_final_file() could be used for functions like filesys_open(), filesys_chdir(), and handle_open() (in syscall.c), which only needed the last element of the path. On the other hand, get_parent_dir() was used in filesys_remove(), filesys_mkdir(), filesys_create(), where we need access to the parent directory since we’re either creating or removing the last element.
 
 ---- SYNCHRONIZATION ----
@@ -240,7 +240,7 @@ We split them into two functions so get_final_file() could be used for functions
 >> create a file with the same name, and so on.
 >>
 
-We have an inode_lock for every inode, so if two processes attempt to remove a single file and access the metadata of that inode, only one will be able to get access to the inode to update it. Also, there is a per-inode dir_lock that is used to synchronize access to directories shared between multiple processes. When iterating through a directory and its entries, the whole process and any further updates to the directory and its contents are placed under dir_lock so only one process at a time can create or remove a file from a directory, for example. This dir_lock is only used when the inode belongs to a directory and is not used for general inode updates.
+Each directory’s inode has its own dir_lock(struct inode, inode.h). The dir_lookup,dir_add(), dir_remove() and dir_readdir() in directory.c each take that directory’s dir_lock before searching it and release it only when they're done. So even if two processes create with the same name, the dir_add() will check the name and write the new entry while holding dir_lock so the second caller finds the name already taken and fails. The dir_remove() for two removes of the same file will find the entry and clear it while holding dir_lock, so the second caller’s lookup will find nothing and fail. Removing a directory, the open check, empty check and erasing all happen under the same lock, so nothing can be added in between, and because the lock is per directory, operations in different directories do not wait for each other. 
 
 >> B4: Does your implementation allow a directory to be removed if it
 >> is open by a process or if it is in use as a process's current
@@ -249,7 +249,7 @@ We have an inode_lock for every inode, so if two processes attempt to remove a s
 >> prevent it?
 >>
 
-No, if a directory is open, it cannot be removed. In dir_remove() in directory.c, if the inode belongs to a directory, we check whether its open count is greater than 1 using get_open_cnt(). If it is, we close the inode, release the dir_lock for that inode, and then return false without removing the directory. If the directory is a process’s current working directory, that will be reflected in open_cnt for that inode, so it doesn’t need to be handled separately. The directory can only be removed if it’s not open and only includes “.” and “..”.
+No, if a directory is open, it cannot be removed. In dir_remove() in directory.c, if the inode belongs to a directory, we check whether its open count is greater than 1 using get_open_cnt(). If it is, we close the inode, release the parent’s dir_lock for that inode, and then return false without removing the directory. If the directory is a process’s current working directory, that will be reflected in open_cnt for that inode, so it doesn’t need to be handled separately. The directory can only be removed if it’s not open and only includes “.” and “..”.
 
 ---- RATIONALE ----
 
@@ -296,6 +296,7 @@ the semester.
 
 >> Any other comments?
 >>
+
 
 
 

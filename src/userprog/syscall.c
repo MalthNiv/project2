@@ -277,10 +277,9 @@ void handle_create(struct intr_frame *f)
     bad_exit(f);
   }
 
-  // Synchronized file create
-  lock_acquire(&lock_file);
+  
   f->eax = filesys_create(filename, size);
-  lock_release(&lock_file);
+
 }
 
 void handle_remove(struct intr_frame *f)
@@ -301,9 +300,9 @@ void handle_remove(struct intr_frame *f)
     end++;
   }
 
-  lock_acquire(&lock_file);
+ 
   f->eax = filesys_remove(filename);
-  lock_release(&lock_file);
+
 }
 
 void handle_open(struct intr_frame *f)
@@ -330,13 +329,13 @@ void handle_open(struct intr_frame *f)
   struct dir *dir = NULL;
   bool is_dir = false;
 
-  lock_acquire(&lock_file);
+
   struct inode *inode = get_final_file(filename);
 
   if (inode == NULL)
   {
     f->eax = -1;
-    lock_release(&lock_file);
+    
     return;
   }
 
@@ -349,7 +348,6 @@ void handle_open(struct intr_frame *f)
     if (!dir)
     {
       f->eax = -1;
-      lock_release(&lock_file);
       return;
     }
   }
@@ -362,11 +360,11 @@ void handle_open(struct intr_frame *f)
     if (!file)
     {
       f->eax = -1;
-      lock_release(&lock_file);
+      
       return;
     }
   }
-  lock_release(&lock_file);
+
 
   struct thread *cur = thread_current();
   int fd = bitmap_scan_and_flip(cur->fd_slots, 0, 1, false);
@@ -375,15 +373,15 @@ void handle_open(struct intr_frame *f)
   {
     if (is_dir)
     {
-      lock_acquire(&lock_file);
+      
       dir_close(dir);
-      lock_release(&lock_file);
+     
     }
     else
     {
-      lock_acquire(&lock_file);
+     
       file_close(file);
-      lock_release(&lock_file);
+    
     }
 
     f->eax = -1;
@@ -411,9 +409,9 @@ void handle_open(struct intr_frame *f)
     }
     else
     {
-      lock_acquire(&lock_file);
+      
       file_close(file);
-      lock_release(&lock_file);
+     
     }
 
     f->eax = -1;
@@ -438,10 +436,9 @@ void handle_filesize(struct intr_frame *f)
     return;
   }
 
-  // Synchronized file access
-  lock_acquire(&lock_file);
+
   f->eax = file_length(thread_current()->fd_table[fd - 2]->file);
-  lock_release(&lock_file);
+  
 }
 
 void handle_read(struct intr_frame *f)
@@ -491,9 +488,9 @@ void handle_read(struct intr_frame *f)
   // }
 
   // Synchronized file access
-  lock_acquire(&lock_file);
+
   f->eax = file_read(thread_current()->fd_table[fd - 2]->file, buffer, size);
-  lock_release(&lock_file);
+
 
   // if (!unpin_buffer_pages(buffer, size))
   // {
@@ -552,9 +549,9 @@ void handle_write(struct intr_frame *f)
   // }
 
   // Synchronized file access
-  lock_acquire(&lock_file);
+  
   f->eax = file_write(thread_current()->fd_table[fd - 2]->file, buffer, size);
-  lock_release(&lock_file);
+
 
   // if (!unpin_buffer_pages(buffer, size))
   // {
@@ -580,10 +577,10 @@ void handle_seek(struct intr_frame *f)
     return;
   }
 
-  // Synchronized file access
-  lock_acquire(&lock_file);
+
+  
   file_seek(thread_current()->fd_table[fd - 2]->file, pos);
-  lock_release(&lock_file);
+
 }
 
 void handle_tell(struct intr_frame *f)
@@ -600,10 +597,9 @@ void handle_tell(struct intr_frame *f)
     return;
   }
 
-  // Synchronized file access
-  lock_acquire(&lock_file);
+
+
   off_t res = file_tell(thread_current()->fd_table[fd - 2]->file);
-  lock_release(&lock_file);
   f->eax = res;
 }
 
@@ -620,15 +616,15 @@ void handle_close(struct intr_frame *f)
 
   if (fd_dir(fd))
   {
-    lock_acquire(&lock_file);
+    
     dir_close(file_desc->dir);
-    lock_release(&lock_file);
+    
   }
   else
   {
-    lock_acquire(&lock_file);
+    
     file_close(file_desc->file);
-    lock_release(&lock_file);
+
   }
 
   free(file_desc);
@@ -654,10 +650,10 @@ void handle_chdir(struct intr_frame *f)
     end++;
   }
 
-  // Synchronized file access
-  lock_acquire(&lock_file);
+
+
   f->eax = filesys_chdir(directory);
-  lock_release(&lock_file);
+
 }
 
 void handle_mkdir(struct intr_frame *f)
@@ -678,10 +674,9 @@ void handle_mkdir(struct intr_frame *f)
     end++;
   }
 
-  // Synchronized file access
-  lock_acquire(&lock_file);
+
   f->eax = filesys_mkdir(directory);
-  lock_release(&lock_file);
+ 
 }
 
 void handle_isdir(struct intr_frame *f)
@@ -715,9 +710,9 @@ void handle_readdir(struct intr_frame *f)
     return;
   }
 
-  lock_acquire(&lock_file);
+  
   f->eax = dir_readdir(thread_current()->fd_table[fd - 2]->dir, name);
-  lock_release(&lock_file);
+  
 }
 
 void handle_inumber(struct intr_frame *f)
@@ -729,7 +724,6 @@ void handle_inumber(struct intr_frame *f)
 
   struct file_descriptor *file_desc = thread_current()->fd_table[fd - 2];
 
-  lock_acquire(&lock_file);
 
   if (file_desc->is_dir)
   {
@@ -740,5 +734,4 @@ void handle_inumber(struct intr_frame *f)
     f->eax = inode_get_inumber(file_get_inode(file_desc->file));
   }
 
-  lock_release(&lock_file);
 }
